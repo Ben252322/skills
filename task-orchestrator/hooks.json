@@ -1,0 +1,10 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "python3 ~/.claude/skills/task-orchestrator/scripts/session_context.py", "timeout": 10 } ] }
+    ],
+    "Stop": [
+      { "hooks": [ { "type": "command", "command": "python3 ~/.claude/skills/task-orchestrator/scripts/stop_guard.py", "timeout": 10 } ] }
+    ]
+  }
+}

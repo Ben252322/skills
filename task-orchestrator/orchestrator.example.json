@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema",
+  "description": "项目级任务编排配置示例，复制到项目根目录 .claude/orchestrator.json 使用",
+  "always_claude": [
+    "**/*migration*",
+    "**/*payment*",
+    "**/*auth*",
+    "**/*security*",
+    "**/database/migrations/*"
+  ],
+  "delegate_min": {
+    "files": 3,
+    "lines": 100
+  },
+  "model_review_paths": [
+    "**/contracts/**",
+    "**/db/migration/**",
+    "**/*payment*"
+  ],
+  "interface_boundaries": [
+    [
+      "<客户端目录>/**",
+      "<服务端目录>/**"
+    ]
+  ],
+  "delegate_patterns": [
+    "为 <模块> 按模板批量扩写单元测试",
+    "批量重命名/codemod（≥3 文件）"
+  ],
+  "custom_patterns": {
+    "integration_test_design": "HIGH_REASONING",
+    "integration_test_execution": "DIRECT_EXEC",
+    "unit_test_design": "HIGH_REASONING",
+    "unit_test_expansion": "LOW_COMPLEXITY",
+    "e2e_test_design": "HIGH_REASONING",
+    "e2e_test_execution": "DIRECT_EXEC",
+    "code_review": "MODEL_REVIEW",
+    "design_review": "MODEL_REVIEW",
+    "lint_fix": "LOW_COMPLEXITY",
+    "documentation_update": "HYBRID",
+    "refactoring": "HYBRID",
+    "bug_fix": "HIGH_REASONING",
+    "feature_implementation": "HYBRID"
+  },
+  "model_orchestration": {
+    "enabled": true,
+    "default_designer": "sonnet",
+    "default_reviewer": "opus",
+    "review_triggers": [
+      "architecture_design",
+      "security_critical",
+      "payment_logic",
+      "data_consistency_critical",
+      "complex_state_machine"
+    ]
+  },
+  "cost_estimation": {
+    "enabled": false,
+    "description": "不要凭估算宣称节省比例；用 ~/.claude/orchestrator-log.jsonl 的实测记录"
+  },
+  "workflow_templates": {
+    "new_feature": [
+      {
+        "stage": "design",
+        "tool": "Sonnet",
+        "task": "设计 API 和数据模型"
+      },
+      {
+        "stage": "design_review",
+        "tool": "Opus",
+        "task": "审查设计（架构/安全/性能）"
+      },
+      {
+        "stage": "design_revise",
+        "tool": "Sonnet",
+        "task": "根据审查意见修订"
+      },
+      {
+        "stage": "implement",
+        "tool": "Sonnet",
+        "task": "实现核心业务逻辑"
+      },
+      {
+        "stage": "test_template",
+        "tool": "Sonnet",
+        "task": "编写第一个测试作为模板"
+      },
+      {
+        "stage": "test_expand",
+        "tool": "CodeBuddy",
+        "task": "基于模板扩展测试用例"
+      },
+      {
+        "stage": "verify",
+        "tool": "Sonnet",
+        "task": "直接运行，不委托：测试套件"
+      },
+      {
+        "stage": "code_review",
+        "tool": "Opus",
+        "task": "Code review"
+      }
+    ],
+    "bug_fix": [
+      {
+        "stage": "diagnose",
+        "tool": "Sonnet",
+        "task": "分析根因"
+      },
+      {
+        "stage": "fix",
+        "tool": "Sonnet",
+        "task": "修复问题"
+      },
+      {
+        "stage": "test",
+        "tool": "Sonnet",
+        "task": "添加回归测试"
+      },
+      {
+        "stage": "verify",
+        "tool": "Sonnet",
+        "task": "直接运行，不委托：完整测试"
+      }
+    ],
+    "refactoring": [
+      {
+        "stage": "plan",
+        "tool": "Sonnet",
+        "task": "制定重构计划"
+      },
+      {
+        "stage": "plan_review",
+        "tool": "Opus",
+        "task": "审查重构风险"
+      },
+      {
+        "stage": "execute",
+        "tool": "Sonnet",
+        "task": "执行重构（机械替换可交 CodeBuddy）"
+      },
+      {
+        "stage": "verify",
+        "tool": "Sonnet",
+        "task": "直接运行，不委托：测试确保行为不变"
+      },
+      {
+        "stage": "code_review",
+        "tool": "Opus",
+        "task": "Code review"
+      }
+    ]
+  }
+}
