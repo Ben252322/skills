@@ -24,9 +24,9 @@ cp -r docs-hygiene <项目>/.agents/skills/
 
 `.agents/skills/` 为通用约定位置；所用 agent 工具若另有自己的 skill 目录，以其文档为准。
 
-**`task-orchestrator` 例外**：其 hooks 与脚本按 `~/.claude/skills/task-orchestrator/` 写死路径，
-Claude Code 用户请安装到该目录（`cp -r task-orchestrator ~/.claude/skills/`）；若坚持装到
-`.agents/skills/`，需同步改 hooks.json 两条命令及 stop_guard.py / session_context.py 各一处 `LEDGER_CMD`。
+**`task-orchestrator` 说明**：脚本与文档按相对自身位置取用路径，装在任意位置均可；
+唯 `hooks.json` 模板按 `~/.claude/skills/task-orchestrator/` 写死两条 hook 注册命令——
+装到别处时合并进 settings.json 前先改这两条路径（详见其 [INSTALL.md](./task-orchestrator/INSTALL.md)）。
 
 加载后，各 skill 按 description 自动触发：`docs-hygiene` 管文档结构、文档去留、文档漂移、设计文档归档时机；`task-orchestrator` 管任务分工编排、多任务账本与并行工作区（hooks 安装见其 [INSTALL.md](./task-orchestrator/INSTALL.md)）。
 

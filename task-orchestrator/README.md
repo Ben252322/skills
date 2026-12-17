@@ -34,7 +34,8 @@
 
 ```bash
 mkdir -p .claude
-cp ~/.claude/skills/task-orchestrator/orchestrator.example.json .claude/orchestrator.json
+cp <SKILL_DIR>/orchestrator.example.json .claude/orchestrator.json
+# <SKILL_DIR> 为本 skill 的安装目录（如 ~/.claude/skills/task-orchestrator）
 ```
 
 然后根据项目需求编辑配置文件。

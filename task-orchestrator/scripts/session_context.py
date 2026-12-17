@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -18,7 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ledger as L  # noqa: E402
 
-LEDGER_CMD = "python3 ~/.claude/skills/task-orchestrator/scripts/ledger.py"
+LEDGER_CMD = f"python3 {shlex.quote(str(Path(__file__).resolve().with_name('ledger.py')))}"
 RECENT_SECONDS = 7 * 86400
 
 

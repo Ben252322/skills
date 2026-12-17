@@ -3,6 +3,7 @@
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -60,6 +61,7 @@ class StopGuardTest(Base):
         self.assertIn("T3", out["reason"])
         self.assertNotIn("T2 (", out["reason"])
         self.assertIn("Do NOT ask the user", out["reason"])
+        self.assertIn(shlex.quote(str(HERE / "ledger.py")), out["reason"])
 
     def test_running_task_allows_stop_and_tells_the_user_what_it_waits_on(self):
         self.three_tasks()
