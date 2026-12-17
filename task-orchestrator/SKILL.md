@@ -10,6 +10,8 @@ allowed-tools: Read, Bash, Grep, Glob, Agent
 
 **适用范围**：任何软件开发项目——前端、后端、全栈、基础设施、数据工程。框架按认知复杂度而非技术栈分类，不含任何特定项目的事实。
 
+**路径约定**：下文 `<SKILL_DIR>` 指代本 skill 的安装目录（agent 加载提示中的 base directory，如 `~/.claude/skills/task-orchestrator`），装在其他位置时按实际路径替换；若加载提示未给出 base directory，先用 `ls <候选目录>/scripts/ledger.py` 确认 skill 实际位置再替换。skill 的脚本与文档均相对自身取用路径，不依赖特定安装位置；唯 hooks 注册命令需按安装位置调整（见 INSTALL.md）。
+
 ## 使用场景
 
 当收到用户请求时，先调用本 skill 分析任务类型，然后：
@@ -41,6 +43,8 @@ allowed-tools: Read, Bash, Grep, Glob, Agent
    - Sonnet 直接运行测试
    - Opus 分析失败和边界情况
 
+完整真实示例（历史会话的完整 prompt、审查意见与实测记录）见 [MULTI_MODEL_EXAMPLES.md](./MULTI_MODEL_EXAMPLES.md)。
+
 ## 仓库工作流分级对接（L0/L1/L2）
 
 各仓库在自己 AGENTS.md / CLAUDE.md 里定义评审触发级别（哪些改动算高风险），本框架只提供机制，两边通过 `.claude/orchestrator.json` 的 `model_review_paths` 机械衔接。通用映射：
@@ -62,7 +66,7 @@ allowed-tools: Read, Bash, Grep, Glob, Agent
 写域不相交的 ready 任务并行派发时，各自需要独立 worktree 与分支。`scripts/task_workspace.py` 提供通用管理（任意仓库，`--repo` 参数化）：
 
 ```bash
-python3 ~/.claude/skills/task-orchestrator/scripts/task_workspace.py new <name> --repo <仓库根> [--base <基线分支>] \
+python3 <SKILL_DIR>/scripts/task_workspace.py new <name> --repo <仓库根> [--base <基线分支>] \
   [--branch-prefix <前缀>] [--after-new <准备命令>]
 # list / clean [--all] / done <name> 同理
 ```
@@ -75,7 +79,7 @@ python3 ~/.claude/skills/task-orchestrator/scripts/task_workspace.py new <name> 
 
 ## 多任务账本：把「跑到完工」变成机制
 
-决策树回答「每个任务派给谁」，账本回答「整个运行还剩什么、能不能停」。请求捆绑多个任务或含多步计划（"把这些都做完"、"按计划全部实现"、"中间别停"），或接手一份仍有未完成项的 handoff/清单时，先建账本再开工。账本在 `~/.claude/runs/$CLAUDE_CODE_SESSION_ID/ledger.json`，状态在磁盘上：compaction 不丢，Stop hook 强制推进。CLI 约定：下文用 `$L` 指代 `python3 ~/.claude/skills/task-orchestrator/scripts/ledger.py`，实际执行时写全路径——每次 Bash 调用都是新 shell，不要靠先 `L="..."` 再 `$L ...`（zsh 不做词切分，整串会被当成命令名；变量也不跨调用保留）。只有主会话写账本，子代理与 CodeBuddy 一律不碰。
+决策树回答「每个任务派给谁」，账本回答「整个运行还剩什么、能不能停」。请求捆绑多个任务或含多步计划（"把这些都做完"、"按计划全部实现"、"中间别停"），或接手一份仍有未完成项的 handoff/清单时，先建账本再开工。账本在 `~/.claude/runs/$CLAUDE_CODE_SESSION_ID/ledger.json`，状态在磁盘上：compaction 不丢，Stop hook 强制推进。CLI 约定：下文用 `$L` 指代 `python3 <SKILL_DIR>/scripts/ledger.py`，实际执行时把 `<SKILL_DIR>` 解析为实际安装绝对路径写入命令——每次 Bash 调用都是新 shell，不要靠先 `L="..."` 再 `$L ...`（zsh 不做词切分，整串会被当成命令名；变量也不跨调用保留）。只有主会话写账本，子代理与 CodeBuddy 一律不碰。
 
 配套 hooks（安装见 INSTALL.md；未装时本节照常可用，只是失去强制推进与自动恢复，此时关键节点主动 `$L status` 对账，并如实告知用户）：
 
@@ -138,7 +142,7 @@ REPORT      status (done|blocked)、改动文件、commit SHA、verify 实跑命
 委托失败最贵的不是 token，而是「写了 prompt → 等了 50 秒 → 退出码 3 → 返工」。所以**每个会话首次委托前**必须做一次健康检查：
 
 ```bash
-$HOME/.claude/skills/task-orchestrator/bin/delegate.sh --preflight --cwd "<仓库根>"
+<SKILL_DIR>/bin/delegate.sh --preflight --cwd "<仓库根>"
 ```
 
 退出码 0 才允许在本次会话委托；非 0 时在编排方案里显式写一行「CodeBuddy 不可用（原因）」，该任务改由 Claude 直接执行，**不要**在同一个会话里反复试。
@@ -273,7 +277,7 @@ $HOME/.claude/skills/task-orchestrator/bin/delegate.sh --preflight --cwd "<仓�
 【执行策略】委托给 CodeBuddy
 【委托命令】
 ```bash
-$HOME/.claude/skills/task-orchestrator/bin/delegate.sh \
+<SKILL_DIR>/bin/delegate.sh \
   --cwd "<仓库根绝对路径>" --prompt-file <prompt 文件> \
   --label <任务名> --allow-edit --classification LOW_COMPLEXITY --trigger <触发规则>
 ```
@@ -299,7 +303,7 @@ $HOME/.claude/skills/task-orchestrator/bin/delegate.sh \
 
 阶段 2: <阶段名> - CodeBuddy
   - <具体任务>
-  - 命令：`bin/delegate.sh --cwd <仓库根> --prompt-file <f> --label <name> --allow-edit --classification HYBRID --trigger <规则或无>`
+  - 命令：`<SKILL_DIR>/bin/delegate.sh --cwd <仓库根> --prompt-file <f> --label <name> --allow-edit --classification HYBRID --trigger <规则或无>`
   - 委托后：核对脚本打印的文件清单（超过 40 个只显示前 40 个） + Sonnet 亲自跑测试
   - 输出：<交付物>
 
@@ -408,7 +412,7 @@ Opus 子代理返回后：
 
 ### 第 4 步：委托执行契约
 
-委托统一经 `$HOME/.claude/skills/task-orchestrator/bin/delegate.sh`，不要手写 `codebuddy` 命令。它做了这些事：prompt 走 stdin（避开引号与长度限制）、固定注入「委托边界」声明（CodeBuddy 会自动加载项目 AGENTS.md，必须禁止它去执行项目级流程）、默认收窄 `--tools`、超时控制、并追加一行日志到 `$HOME/.claude/orchestrator-log.jsonl`。
+委托统一经 `<SKILL_DIR>/bin/delegate.sh`（`<SKILL_DIR>` 见开头「路径约定」），不要手写 `codebuddy` 命令。它做了这些事：prompt 走 stdin（避开引号与长度限制）、固定注入「委托边界」声明（CodeBuddy 会自动加载项目 AGENTS.md，必须禁止它去执行项目级流程）、默认收窄 `--tools`、超时控制、并追加一行日志到 `$HOME/.claude/orchestrator-log.jsonl`。
 
 **安全边界只来自工具集白名单，不来自提示词**：只读工具 {Read,Grep,Glob}；加 `--allow-edit` 才允许 {Edit,Write}；加 `--unsafe-bash` 才允许 Bash。工具集字符串会被按逗号和空白拆分，每一项必须精确匹配这几个名字之一，其他一律拒绝（包括 `default`、带括号的规则、大小写变体）。Bash 没有沙箱（`--disallowedTools` 实测拦不住 `rm -rf`），所以必须显式放开。「委托边界」声明只是提示词，不保证压得住项目 AGENTS.md。
 

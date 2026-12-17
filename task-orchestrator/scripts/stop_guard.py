@@ -9,6 +9,7 @@ internal error allows the stop, so a broken hook can never wedge a session.
 from __future__ import annotations
 
 import json
+import shlex
 import sys
 from pathlib import Path
 
@@ -16,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ledger as L  # noqa: E402
 
 MAX_IDLE_BLOCKS = 3
-LEDGER_CMD = "python3 ~/.claude/skills/task-orchestrator/scripts/ledger.py"
+LEDGER_CMD = f"python3 {shlex.quote(str(Path(__file__).resolve().with_name('ledger.py')))}"
 
 
 def decide(ledger: dict | None) -> tuple[bool, str]:
