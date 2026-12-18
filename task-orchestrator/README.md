@@ -60,7 +60,7 @@ cp <SKILL_DIR>/orchestrator.example.json .claude/orchestrator.json
 
 ### Opus 的介入条件（升级制，不是默认选项）
 
-一次 Opus 审查/诊断的花费可达普通任务的数倍，所以只在满足以下任一条件时升级：
+一次 Opus 审查/诊断的花费显著高于普通任务（以 `orchestrator-log.jsonl` 实测为准），所以只在满足以下任一条件时升级：
 
 - ✅ 分档硬规则触发（第 0.2 步：`always_claude` 路径、`interface_boundaries` 两端、≥5 文件或 ≥300 行、`model_review_paths`）→ 必须 MODEL_REVIEW，审查代理固定 Opus 档
 - ✅ 同一问题连续 2 轮修复失败 → spawn 一个 Opus 诊断子代理拿根因，修复与验证回到当前档位
