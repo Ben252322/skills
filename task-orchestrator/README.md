@@ -4,11 +4,12 @@
 
 ## 核心理念
 
-通过智能任务分类和多模型协作，在**成本**、**速度**和**质量**之间找到最佳平衡：
+通过智能任务分类和多模型协作，在**成本**、**速度**和**质量**之间找到最佳平衡。成本姿态是**低档优先，升级需要条件**：
 
-- **Claude Opus** (深度推理) → 关键决策、架构审查
+- **Flash 档（默认主力）** → 一切非硬规则任务默认由当前档位直接执行；映射为轻量模型的别名承接显式派发的简单任务
 - **Claude Sonnet** (平衡性能) → 日常开发、设计实现
 - **CodeBuddy/DeepSeek** (高效执行) → 批量机械任务（测试命令本身直接执行，不委托）
+- **Claude Opus** (深度推理) → 仅两个入口：分档硬规则触发的深度审查；同一问题连续 2 轮修不掉的诊断升级
 
 ## 快速开始
 
@@ -57,17 +58,18 @@ cp <SKILL_DIR>/orchestrator.example.json .claude/orchestrator.json
 - ✅ 错误诊断和修复
 - ✅ 跨文件重构
 
-### Opus 适合的任务（深度审查）
+### Opus 的介入条件（升级制，不是默认选项）
 
-- ✅ 架构设计审查
-- ✅ 安全关键代码审查
-- ✅ 数据一致性逻辑审查
-- ✅ 复杂重构的风险评估
-- ✅ 生产问题的根因分析
+一次 Opus 审查/诊断的花费可达普通任务的数倍，所以只在满足以下任一条件时升级：
+
+- ✅ 分档硬规则触发（第 0.2 步：`always_claude` 路径、`interface_boundaries` 两端、≥5 文件或 ≥300 行、`model_review_paths`）→ 必须 MODEL_REVIEW，审查代理固定 Opus 档
+- ✅ 同一问题连续 2 轮修复失败 → spawn 一个 Opus 诊断子代理拿根因，修复与验证回到当前档位
+- ✅ 用户点名要求 Opus
+- ❌ 不满足以上条件时「感觉任务复杂」→ 不升级，按验收清单自查 + 抽查纪律保证质量
 
 ### CodeBuddy (DeepSeek V4.1 Flash) 适合的任务（批量机械执行）
 
-委托有固定代价（起进程、加载工具定义、Sonnet 写 prompt 与核对结果），所以**只有批量机械工作才值得委托**：
+委托有固定代价（起进程、加载工具定义、主会话写 prompt 与核对结果），所以**只有批量机械工作才值得委托**。主会话本身已是 flash 档时，委托省的主要是主会话上下文而非单价——判据照常执行：
 
 - ✅ 按已有模板批量扩写测试（≥3 个文件）
 - ✅ 批量重命名 / codemod / 格式迁移（≥3 个文件）
@@ -78,12 +80,14 @@ cp <SKILL_DIR>/orchestrator.example.json .claude/orchestrator.json
 
 ### 混合编排（复杂任务拆解）
 
-典型模式：**Claude Code 设计 → CodeBuddy 执行 → Claude Code 审查**
+典型模式：**当前档位设计实现 → CodeBuddy 执行机械部分 → 按硬规则决定是否 Opus 审查**
 
 示例：
-- 实现新功能 = 设计（Claude）+ 生成样板（CodeBuddy）+ 审查（Claude）
-- 修复失败测试 = 运行（Sonnet 直接执行）+ 分析（Sonnet）+ 重跑（Sonnet 直接执行）
-- 重构代码 = 规划（Claude）+ 机械替换（CodeBuddy）+ 验证（Claude）
+- 实现新功能 = 设计实现（当前档位）+ 生成样板（CodeBuddy）+ 审查（硬规则触发时 Opus）
+- 修复失败测试 = 运行 + 分析 + 重跑（当前档位直接执行，无需委托；连续 2 轮修不掉才升级 Opus 诊断）
+- 重构代码 = 规划（当前档位）+ 机械替换（CodeBuddy）+ 验证（当前档位）
+
+此外，杂务子代理（信息归纳、文档同步、简单单文件修改）显式 `model: "haiku"` 派发（flash 档），把读文件与长输出挪出主会话上下文。
 
 ## 配置详解
 
@@ -150,7 +154,7 @@ cp <SKILL_DIR>/orchestrator.example.json .claude/orchestrator.json
 ```
 【任务分类】LOW_COMPLEXITY（直接执行）
 【判定依据】一次 tool call 就能完成；委托反而多出进程启动和上下文交接
-【执行策略】Sonnet 直接用 Bash 执行，不委托
+【执行策略】主会话直接用 Bash 执行，不委托
 【命令】npm run test:verify 2>&1 | tail -n 60
 ```
 
@@ -217,9 +221,11 @@ cp <SKILL_DIR>/orchestrator.example.json .claude/orchestrator.json
 不要凭估算宣称「节省 xx%」。已知事实：
 
 - 模型相对单价 Opus > Sonnet >> DeepSeek，具体价格以官方定价为准
+- **最大的成本杠杆通常不是委托，而是 Opus 的使用纪律**：硬规则之外的每次 Opus 调用都要能说出触发了哪条升级条件
 - CodeBuddy 每次调用有固定开销：默认工具集约 25k input token，`--tools` 收窄后约 7k，另有数秒启动延迟
 - `codebuddy` 返回的 `total_cost_usd` 实测恒为 0，不能用于统计
-- 真正的成本往往是 Sonnet 写委托 prompt、读结果、核对 diff 的 token，以及失败后的返工
+- 真正的成本往往是主会话写委托 prompt、读结果、核对 diff 的 token，以及失败后的返工
+- 杂务子代理显式派发 haiku（flash 档）省的是主会话上下文，降低主会话后续每一轮的输入开销
 
 要回答「到底省没省」，用 `$HOME/.claude/orchestrator-log.jsonl` 里的实测记录。
 
