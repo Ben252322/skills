@@ -8,7 +8,7 @@
 | Skill | 用途 |
 | --- | --- |
 | [docs-hygiene](./docs-hygiene/) | 项目文档防腐：目录约定、设计文档生命周期、引用可达性门禁 |
-| [task-orchestrator](./task-orchestrator/) | 多模型任务编排：按认知复杂度在 Opus/Sonnet/CodeBuddy 间分工，ledger 账本推进多任务完工，并行任务独立 worktree |
+| [task-orchestrator](./task-orchestrator/) | 多模型任务编排：低档优先（flash 档默认主力），Opus 按升级条件介入，CodeBuddy 承接机械批量；ledger 账本推进多任务完工，并行任务独立 worktree |
 
 ## 使用方法
 
