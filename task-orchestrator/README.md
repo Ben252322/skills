@@ -9,7 +9,7 @@
 - **Flash 档（默认主力）** → 一切非硬规则任务默认由当前档位直接执行；映射为轻量模型的别名承接显式派发的简单任务
 - **Claude Sonnet** (平衡性能) → 日常开发、设计实现
 - **CodeBuddy/DeepSeek** (高效执行) → 批量机械任务（测试命令本身直接执行，不委托）
-- **Claude Opus** (深度推理) → 仅两个入口：分档硬规则触发的深度审查；同一问题连续 2 轮修不掉的诊断升级
+- **Claude Opus** (深度推理) → 仅三个入口：分档硬规则触发的深度审查、连续 2 轮修不掉的诊断升级、用户点名
 
 ## 快速开始
 
@@ -49,7 +49,7 @@ cp <SKILL_DIR>/orchestrator.example.json .claude/orchestrator.json
 
 ## 决策逻辑
 
-### Sonnet 适合的任务（日常开发）
+### 当前档位适合的任务（日常开发）
 
 - ✅ 架构设计初稿与技术调研
 - ✅ 业务逻辑实现（状态机、事务、幂等性）
@@ -87,7 +87,7 @@ cp <SKILL_DIR>/orchestrator.example.json .claude/orchestrator.json
 - 修复失败测试 = 运行 + 分析 + 重跑（当前档位直接执行，无需委托；连续 2 轮修不掉才升级 Opus 诊断）
 - 重构代码 = 规划（当前档位）+ 机械替换（CodeBuddy）+ 验证（当前档位）
 
-此外，杂务子代理（信息归纳、文档同步、简单单文件修改）显式 `model: "haiku"` 派发（flash 档），把读文件与长输出挪出主会话上下文。
+此外，杂务子代理（信息归纳、文档同步、简单单文件修改）显式 `model: "haiku"` 派发（前提：haiku 别名实际映射为轻量模型，否则留在主会话自己做，见 SKILL.md「档位名是能力档」），把读文件与长输出挪出主会话上下文。
 
 ## 配置详解
 
@@ -140,8 +140,8 @@ cp <SKILL_DIR>/orchestrator.example.json .claude/orchestrator.json
     {"stage": "design", "tool": "Claude Code", "task": "设计 API"},
     {"stage": "implement", "tool": "Claude Code", "task": "实现核心逻辑"},
     {"stage": "test_expand", "tool": "CodeBuddy", "task": "扩展测试"},
-    {"stage": "verify", "tool": "Sonnet", "task": "直接运行测试"},
-    {"stage": "review", "tool": "Claude Code", "task": "Code review"}
+    {"stage": "verify", "tool": "主会话", "task": "直接运行测试"},
+    {"stage": "review", "tool": "主会话", "task": "Code review（命中硬规则时 spawn Opus）"}
   ]
 }
 ```
@@ -169,17 +169,20 @@ cp <SKILL_DIR>/orchestrator.example.json .claude/orchestrator.json
 
 **框架分析**：
 ```
-【任务分类】HIGH_REASONING
-【判定依据】涉及支付逻辑（always_claude 规则） + 需要事务和幂等性保证
-【执行策略】Claude Code 直接执行
-【下一步】
+【任务分类】MODEL_REVIEW
+【判定依据】命中 always_claude 规则（硬规则 1，强制深审不得降级）+ 需要事务和幂等性保证
+【执行策略】主会话实现 → Opus 审查（硬规则 1 强制）
+
+阶段 1: 实现 - 主会话
 1. 读取现有支付相关代码
 2. 设计退款接口和数据模型
 3. 实现退款业务逻辑
 4. 编写集成测试
+
+阶段 2: 深度审查 - Opus（design-reviewer，按 SKILL.md 3.2 锚定四项）
 ```
 
-**你的行动**：直接开始执行，不委托
+**你的行动**：先在主会话实现（不委托），完成后 spawn Opus 审查，按反馈修订
 
 ### 案例 3：用户说"为用户模块添加批量导入"
 
@@ -200,12 +203,12 @@ cp <SKILL_DIR>/orchestrator.example.json .claude/orchestrator.json
 
 阶段 2: 测试扩展 - CodeBuddy（通过「值得委托」判据：≥3 个文件的模板化扩写）
   - 经 bin/delegate.sh --allow-edit 基于模板生成边界条件测试用例
-  - 委托后：核对文件清单 + Sonnet 亲自跑测试
+  - 委托后：核对文件清单 + 主会话亲自跑测试
   
-阶段 3: 验证 - Sonnet
+阶段 3: 验证 - 主会话
   - 直接运行 npm run test:verify
 
-阶段 4: Code Review - Claude Code
+阶段 4: Code Review - 主会话（改动 ≥5 文件或 ≥300 行时命中硬规则 3，spawn Opus）
   - 执行 code-review skill
 
 【当前执行】开始阶段 1
@@ -249,7 +252,7 @@ cp <SKILL_DIR>/orchestrator.example.json .claude/orchestrator.json
 
 ✅ **正确**：拆解任务
 ```
-新功能 = 设计（Claude）+ 样板生成（CodeBuddy）+ 审查（Claude）
+新功能 = 设计实现（当前档位）+ 样板生成（CodeBuddy）+ 审查（硬规则触发时 Opus）
 ```
 
 ### 3. 快速失败回退

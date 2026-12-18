@@ -42,18 +42,6 @@
     "bug_fix": "HIGH_REASONING",
     "feature_implementation": "HYBRID"
   },
-  "model_orchestration": {
-    "enabled": true,
-    "default_designer": "sonnet",
-    "default_reviewer": "opus",
-    "review_triggers": [
-      "architecture_design",
-      "security_critical",
-      "payment_logic",
-      "data_consistency_critical",
-      "complex_state_machine"
-    ]
-  },
   "cost_estimation": {
     "enabled": false,
     "description": "不要凭估算宣称节省比例；用 ~/.claude/orchestrator-log.jsonl 的实测记录"
