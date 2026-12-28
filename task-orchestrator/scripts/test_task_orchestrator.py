@@ -234,6 +234,7 @@ class LedgerHooksTest(Base):
         out = self.stop()
         self.assertNotIn("decision", out)
         self.assertIn("release pipeline", out["systemMessage"])
+        self.assertIn("pipeline the wait", out["systemMessage"])
         self.assertIn("T1", self.ledger("close", ok=False).stderr)
 
     def test_stale_running_task_blocks_until_reconciled(self):
