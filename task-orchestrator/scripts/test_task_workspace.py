@@ -202,6 +202,26 @@ class TaskWorkspaceTest(unittest.TestCase):
         self.assertIn("未合并，已保留", out)
         run_git(["rev-parse", "--verify", "refs/heads/task/wip-task"], self.repo)
 
+    def test_done_delete_branch_removes_unmerged_branch(self):
+        # squash 合入后的形态：内容已在主干，但本地分支不会被 git 判为 merged
+        self.main(["new", "squashed", "--repo", str(self.repo)])
+        wt = self.workspaces / "squashed"
+        (wt / "b.txt").write_text("work\n")
+        run_git(["add", "."], wt)
+        run_git(["commit", "-m", "work"], wt)
+        code, out = self.main(
+            ["done", "squashed", "--repo", str(self.repo), "--delete-branch"]
+        )
+        self.assertEqual(code, 0)
+        self.assertFalse((self.workspaces / "squashed").exists())
+        self.assertIn("worktree 与分支 task/squashed 已删除", out)
+        proc = run_git(
+            ["rev-parse", "--verify", "refs/heads/task/squashed"],
+            self.repo,
+            check=False,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+
     # --- clean ---
 
     def test_clean_removes_merged_only(self):

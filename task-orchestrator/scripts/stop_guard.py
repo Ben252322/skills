@@ -51,7 +51,12 @@ def decide(ledger: dict | None) -> tuple[bool, str]:
         )
     if c["parked"]:
         why = "; ".join(f"{t['id']}: {t['note']}" for t in c["parked"])
-        return False, f"parked until something outside the run happens ({why})"
+        return False, (
+            f"parked until something outside the run happens ({why}). "
+            "Before stopping, check whether another unit could run now instead of idling: "
+            "if the parked task just waits on CI or review, pipeline the wait — add/unblock "
+            "the next unit and dispatch it; stop only when nothing else in the ledger is dispatchable."
+        )
     if c["waiting"]:
         ids = ", ".join(t["id"] for t in c["waiting"])
         return True, (

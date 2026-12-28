@@ -85,6 +85,27 @@ python3 <SKILL_DIR>/scripts/task_workspace.py new <name> --repo <仓库根> [--b
 - 子模块从主仓库本地对象库（`.git/modules/`）初始化，不走远端——自动化场景下 SSH 克隆可能挂起数分钟；含子模块的 worktree 删除（deinit → 删目录 → prune）与脏树保护（有未提交改动拒绝清理）都已在脚本内处理。
 - 脏树永远保留：派发前 `$L` 账本记 worktree 路径；任务 done 前确认改动已提交推送。
 
+## CI 等待与合入收尾原语（wait_for_gate / finish_unit / 本地验证）
+
+推送后不要手写 `sleep N; gh pr checks` 轮询、也不要挂后台 watcher（两者是 transcript 实测的最大墙钟浪费与泄漏源），统一用 `scripts/` 下原语（跨库通用，仓库差异走参数；设计依据见 fufu-wms `docs/design/2026-12-28-harness-efficiency-batch-design.md`）：
+
+```bash
+# 等待 PR 门禁：自适应退避轮询；基建类红灯自动 rerun --failed 一次；
+# 绿后校验 baseRefOid 是否漂移（漂移 exit 3 给同步路径，不白等）；
+# 单 job 排队 >15m 逐轮 WARN（机器级 runner 饿死另有 launchd 看门狗）
+python3 <SKILL_DIR>/scripts/wait_for_gate.py --repo OWNER/REPO --pr N \
+  [--base develop] [--rerun-infra] [--max-wait 2400] [--workflow ci] [--once]
+# 退出码：0 绿 / 1 仍 pending(--once) / 2 未知红灯 / 3 需同步 / 4 超时 / 5 用法错误
+
+# 合入收尾五阶段：policy（可选）→ merged 校验 → 补关 issue → post-merge 命令 → task_workspace done
+python3 <SKILL_DIR>/scripts/finish_unit.py --repo OWNER/REPO --pr N [--issues "1,2"] \
+  [--policy-cmd "..."] [--post-merge-cmd "..."] [--worktree <name>] [--delete-branch] [--dry-run]
+```
+
+- 红灯分类特征（checkout/子模块/网络/runner 掉线）自动重试**一次**即交还主会话诊断；自动 rerun 不计入仓库红线「同一红灯连续修两次停下」的人工修复轮次。
+- 本地预检原语：`scripts/e2e_local.sh`（后台起服务 + 探活 + 裸跑 playwright `reuseExistingServer` + 分级清杀自启服务；`--frontend-dir/--test-dir` 支持服务/测试不在仓库根的布局，如 fufu-wms 的 `ui/`）、`scripts/local_baseline.py`（`git worktree add --detach <base>` + 跑测试 + 打印 check-coverage 门禁命令——覆盖率类改动先跑它再推，防「无基线假绿」）。
+- 单元推送纪律配套：push 每单元一次，CI 等待期在账本推进下一单元（流水线），parked 放行前 stop_guard 会提醒检查是否有可并行单元。
+
 ## 多任务账本：把「跑到完工」变成机制
 
 决策树回答「每个任务派给谁」，账本回答「整个运行还剩什么、能不能停」。请求捆绑多个任务或含多步计划（"把这些都做完"、"按计划全部实现"、"中间别停"），或接手一份仍有未完成项的 handoff/清单时，先建账本再开工。账本在 `~/.claude/runs/$CLAUDE_CODE_SESSION_ID/ledger.json`，状态在磁盘上：compaction 不丢，Stop hook 强制推进。CLI 约定：下文用 `$L` 指代 `python3 <SKILL_DIR>/scripts/ledger.py`，实际执行时把 `<SKILL_DIR>` 解析为实际安装绝对路径写入命令——每次 Bash 调用都是新 shell，不要靠先 `L="..."` 再 `$L ...`（zsh 不做词切分，整串会被当成命令名；变量也不跨调用保留）。只有主会话写账本，子代理与 CodeBuddy 一律不碰。
@@ -93,6 +114,7 @@ python3 <SKILL_DIR>/scripts/task_workspace.py new <name> --repo <仓库根> [--b
 
 - **Stop hook（stop_guard.py）**：每次尝试结束回合都读账本。还有 ready 任务就拒绝结束并点名待派任务——所以「要不要继续？」永远不需要问，继续是已授权的。有任务 `running` 时放行结束，完成通知会唤醒会话。同一账本连续 3 次被拦而账本无实质进展（仅 `(id, status)` 变化算进展，记 note 不算）则放行并提示 stalled，防死锁；hook 自身出错一律放行，绝不卡死会话。
 - **SessionStart hook（session_context.py）**：compaction/resume 后自动把账本全文注回上下文；新会话与 /clear 会提示同目录遗留的未关账本，可用 `adopt` 接管。
+- **PreToolUse 守卫（user scope settings.json，跨库）**：`guard_git_push.py`（force-push/no-verify/保护分支直推/`gh pr merge` 全拦）与 `guard_fg_sleep.py`（主会话前台 `sleep ≥60s` 拒绝，指向后台 `wait_for_gate.py`）——两者 fail-open，自身出错放行不卡会话。
 
 ### 拆账本（开工前）
 

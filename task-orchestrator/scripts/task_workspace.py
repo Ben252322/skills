@@ -10,6 +10,8 @@ repo-parameterized CLI:
   list          show branch / clean-dirty / merged state per task worktree
   clean [--all] remove merged (or all) task worktrees; dirty trees are kept
   done <name>   remove one task worktree; refuses dirty trees
+                (--delete-branch also force-deletes the branch, for callers
+                that confirmed the content is merged, e.g. squash merges)
 
 Submodules are initialized from the main checkout's local object store
 (.git/modules/...) instead of the remote: a fresh remote (SSH) clone can
@@ -385,7 +387,17 @@ def cmd_done(args):
             print("拒绝清理 %s：有未提交改动。请先提交或丢弃改动。" % item_name)
             return 1
         remove_worktree(repo, path)
-        if branch in merged_branches(repo, base):
+        if args.delete_branch:
+            proc = git(["branch", "-D", branch], cwd=repo, check=False)
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout).strip()
+                print(
+                    "已清理 %s 的 worktree；分支 %s 删除失败（可能仍被其他 worktree checkout）：%s"
+                    % (item_name, branch, detail)
+                )
+            else:
+                print("已清理 %s（worktree 与分支 %s 已删除）" % (item_name, branch))
+        elif branch in merged_branches(repo, base):
             git(["branch", "-d", branch], cwd=repo, check=False)
             print("已清理 %s（worktree 与已合并分支 %s）" % (item_name, branch))
         else:
@@ -433,6 +445,11 @@ def main(argv):
     done.add_argument("--repo", required=True)
     done.add_argument("--base")
     done.add_argument("--base-dir")
+    done.add_argument(
+        "--delete-branch",
+        action="store_true",
+        help="删树后强制删除任务分支（-D）；仅当调用方已确认分支内容已合入（如 squash 合入）时使用",
+    )
     done.set_defaults(func=cmd_done)
 
     args = parser.parse_args(argv)

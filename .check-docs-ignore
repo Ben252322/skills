@@ -7,3 +7,5 @@ RELEASE_CHECKLIST.md
 # docs/design/… / docs/runbooks/… 属「采用方项目」的示例布局，非本仓库文件。
 docs/design/contract-refund.md
 docs/runbooks/2026-10-16-write-path-false-success-audit.md
+# task-orchestrator/SKILL.md 的 CI 等待原语一节引用的 fufu-wms 设计依据，同为示例布局。
+docs/design/2026-12-28-harness-efficiency-batch-design.md
