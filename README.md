@@ -7,7 +7,7 @@
 
 | Skill | 用途 |
 | --- | --- |
-| [docs-hygiene](./docs-hygiene/) | 项目文档防腐：目录约定、设计文档生命周期、引用可达性门禁 |
+| [docs-hygiene](./docs-hygiene/) | 项目文档防腐：目录约定、设计文档生命周期、引用可达性门禁；可 user scope 安装（项目自有文档约定优先），与 task-orchestrator 在状态载体默认约定与文档校验两处衔接 |
 | [task-orchestrator](./task-orchestrator/) | 多模型任务编排：低档优先（flash 档默认主力），Opus 按升级条件介入，CodeBuddy 承接机械批量；ledger 账本推进多任务完工，并行任务独立 worktree |
 | [auto-issue](./auto-issue/) | GitHub issue 自动分诊与批量修复批处理（跨仓库通用骨架）：打标分层 → 串行修复单元 → PR → 按仓库合入策略收尾；每仓库差异由 `~/.claude/auto-issue/repos/` 实例配置驱动（接入见其 [ONBOARDING.md](./auto-issue/ONBOARDING.md)） |
 
@@ -15,8 +15,8 @@
 
 **本仓库是这些 skill 的源码真源（repo-first）**：改动先落本仓库，原则是通用——
 不绑定具体某一个业务仓库（业务仓库差异一律走实例配置或目标仓库自身文档，不写死在 skill 正文）；
-合入后再同步到本机安装位置（task-orchestrator / auto-issue 为 `~/.claude/skills/<name>/`，
-docs-hygiene 为 `~/.agents/skills/` 或按项目安装）。auto-issue 的每仓库运行时配置
+合入后再同步到本机安装位置（task-orchestrator / auto-issue / docs-hygiene 均为
+`~/.claude/skills/<name>/`）。auto-issue 的每仓库运行时配置
 （`~/.claude/auto-issue/repos/`）是实例数据，不进本仓库。
 
 ## 使用方法
