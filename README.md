@@ -10,6 +10,7 @@
 | [docs-hygiene](./docs-hygiene/) | 项目文档防腐：目录约定、设计文档生命周期、引用可达性门禁；可 user scope 安装（项目自有文档约定优先），与 task-orchestrator 在状态载体默认约定与文档校验两处衔接 |
 | [task-orchestrator](./task-orchestrator/) | 多模型任务编排：低档优先（flash 档默认主力），Opus 按升级条件介入，CodeBuddy 承接机械批量；ledger 账本推进多任务完工，并行任务独立 worktree |
 | [auto-issue](./auto-issue/) | GitHub issue 自动分诊与批量修复批处理（跨仓库通用骨架）：打标分层 → 串行修复单元 → PR → 按仓库合入策略收尾；每仓库差异由 `~/.claude/auto-issue/repos/` 实例配置驱动（接入见其 [ONBOARDING.md](./auto-issue/ONBOARDING.md)） |
+| [no-comments](./no-comments/) | 代码注释卫生门禁：diff 新增注释行分类处置（叙述/死代码删除、约束类升级为类型/测试/lint 后删并声明证据、外部约束引用放行）；PreToolUse 守卫挂 `git push`，漏做必被拦、规避靠审查；user scope 零 per-repo 配置（安装见其 [INSTALL.md](./no-comments/INSTALL.md)） |
 
 ## 维护约定
 
@@ -63,6 +64,10 @@ cp docs-hygiene/scripts/check-docs-links.js <项目>/scripts/
 - `auto-issue`：提炼自 fufu-wms 仓库 2026-12 的 issue 自动分诊与无人值守批量修复实践
   （分诊打标、gate-infra 机械防线、串行修复单元、止损与批次报告），骨架已通用化，
   与特定业务仓库解耦。
+- `no-comments`：提炼自 2026-12-29 对 pstack `no-comments` 的对比设计与 Opus 评审
+  （BLOCKER 修正：守卫挂点 `gh pr create` → `git push`；M3 修正：约束类 finding 补
+  `--resolved-by` 证据关闭）。分类哲学借 pstack（默认处理+白名单+约束升级），
+  执行哲学为本仓库 guard 学说（fail-open，漏做必被拦、规避靠审查）。
 - `task-orchestrator` 的设计纪律（第 2.4 步：红旗清单、双稿、唯一安全事实、设计文档模板）借鉴
   [pstack](https://github.com/PickleBoxer/pstack)（poteto / Lauren Tan，MIT）的 architect /
   blast-radius / rationale-template 机制，按本框架语境裁剪本地化（2026-12-29）。

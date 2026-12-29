@@ -45,6 +45,7 @@ allowed-tools: Read, Bash, Grep, Glob, Agent
 1. **实现 → 按条件审查模式**（默认）
    - 当前档位直接设计并实现
    - 按验收清单自查，并复核 1–2 条已核对的事实项写入交付说明（口径见「模型选择策略」末段默认纪律）
+   - 自查时跑注释卫生检查（装了 no-comments skill 才适用）：`python3 -I ~/.claude/skills/no-comments/scripts/check_comments.py --repo <仓库根>`——findings 在 push 前本地处置（叙述/死代码删，约束类先升级为类型/测试/lint 再删并 `--resolved-by` 声明证据），别拖到 push 后，费一轮 CI
    - 仅当第 0.2 步硬规则触发（或用户点名）时 spawn Opus 审查
    
 2. **失败诊断升级制**
@@ -61,7 +62,7 @@ allowed-tools: Read, Bash, Grep, Glob, Agent
 | --- | --- | --- |
 | L0（快车道） | 纯文档、文案、样式 | 直接执行 + 主 agent 自查 diff，不 spawn review agent |
 | L1（默认） | 常规 bugfix、不触及契约/状态机/迁移/并发的功能 | 默认流程 + 主 agent 自审 diff，不 spawn review agent |
-| L2（强制深审） | 业务契约、状态机、Flyway/DB 迁移、事务/锁/并发、跨模块重构 | MODEL_REVIEW 硬规则（第 0.2 步规则 4）：spawn design-reviewer 锚定审查，审查维度必须包含仓库声明的契约符合性；P0/P1 修复后复审增量直到闭环 |
+| L2（强制深审） | 业务契约、状态机、Flyway/DB 迁移、事务/锁/并发、跨模块重构 | MODEL_REVIEW 硬规则（第 0.2 步规则 4）：spawn design-reviewer 锚定审查，审查维度必须包含仓库声明的契约符合性与注释卫生（约束类注释的升级是否充分——`--resolved-by` 是声明不是验证，判定标准见 no-comments skill）；P0/P1 修复后复审增量直到闭环 |
 
 要点：
 
@@ -114,7 +115,7 @@ python3 <SKILL_DIR>/scripts/finish_unit.py --repo OWNER/REPO --pr N [--issues "1
 
 - **Stop hook（stop_guard.py）**：每次尝试结束回合都读账本。还有 ready 任务就拒绝结束并点名待派任务——所以「要不要继续？」永远不需要问，继续是已授权的。有任务 `running` 时放行结束，完成通知会唤醒会话。同一账本连续 3 次被拦而账本无实质进展（仅 `(id, status)` 变化算进展，记 note 不算）则放行并提示 stalled，防死锁；hook 自身出错一律放行，绝不卡死会话。
 - **SessionStart hook（session_context.py）**：compaction/resume 后自动把账本全文注回上下文；新会话与 /clear 会提示同目录遗留的未关账本，可用 `adopt` 接管。
-- **PreToolUse 守卫（user scope settings.json，跨库）**：`guard_git_push.py`（force-push/no-verify/保护分支直推/`gh pr merge` 全拦）与 `guard_fg_sleep.py`（主会话前台 `sleep ≥60s` 拒绝，指向后台 `wait_for_gate.py`）——两者 fail-open，自身出错放行不卡会话。
+- **PreToolUse 守卫（user scope settings.json，跨库）**：`guard_git_push.py`（force-push/no-verify/保护分支直推/`gh pr merge` 全拦）与 `guard_fg_sleep.py`（主会话前台 `sleep ≥60s` 拒绝，指向后台 `wait_for_gate.py`）——两者 fail-open，自身出错放行不卡会话。装了 no-comments skill 时另有 `guard_push_comments.py`（普通 push 前 diff 注释扫描，阻断级 findings 拒绝，fail-open 同款，安装见其 INSTALL.md）。
 
 ### 拆账本（开工前）
 
