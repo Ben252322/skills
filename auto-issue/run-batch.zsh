@@ -154,14 +154,18 @@ publish_latest_report() {
   latest=("$REPORT_DIR"/*issue-batch*.md(Nom[1]))
   if [[ -n "${latest[1]:-}" ]]; then
     # 原子写：cp 失败时清掉旧副本，让「副本不存在 → 会话回退 ls -t」保持可信，
-    # 不留下被会话当最新交接消费的过期副本
-    cp "$latest[1]" "$WORKSPACES/latest-issue-batch.md.tmp" \
-      && mv -f "$WORKSPACES/latest-issue-batch.md.tmp" "$WORKSPACES/latest-issue-batch.md" \
-      && echo "[run-batch] latest report copied: ${latest[1]:t} -> $WORKSPACES/latest-issue-batch.md" \
-      || { rm -f "$WORKSPACES/latest-issue-batch.md" "$WORKSPACES/latest-issue-batch.md.tmp"; echo "[run-batch] latest copy failed, stale copy removed" }
-  else
-    echo "[run-batch] no issue-batch report in REPORT_DIR, skip latest copy"
+    # 不留下被会话当最新交接消费的过期副本；清理只由 cp/mv 失败触发（成功 echo
+    # 失败不误删正确副本），return 保住「cp 失败 → 退出码非 0」的 wrapper 契约
+    if cp "$latest[1]" "$WORKSPACES/latest-issue-batch.md.tmp" \
+      && mv -f "$WORKSPACES/latest-issue-batch.md.tmp" "$WORKSPACES/latest-issue-batch.md"; then
+      echo "[run-batch] latest report copied: ${latest[1]:t} -> $WORKSPACES/latest-issue-batch.md"
+      return 0
+    fi
+    rm -f "$WORKSPACES/latest-issue-batch.md" "$WORKSPACES/latest-issue-batch.md.tmp"
+    echo "[run-batch] latest copy failed, stale copy removed"
+    return 1
   fi
+  echo "[run-batch] no issue-batch report in REPORT_DIR, skip latest copy"
 }
 
 PROMPT="读取 $HOME/.claude/skills/auto-issue/SKILL.md，严格按其执行一轮完整批处理（目标仓库 slug=$SLUG，仓库 $REPO_PATH，默认分支 $DEFAULT_BRANCH：前置检查 → 阶段1 分诊 → 阶段2 修复 → 轮末复分诊 → 阶段3 报告）。"
