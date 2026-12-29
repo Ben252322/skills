@@ -119,7 +119,7 @@ description: GitHub issue 自动分诊与批量修复批处理（user scope，�
 
 ### 逐个执行（多 issue 走 task-orchestrator 多任务流程 + ledger 记录）
 
-1. worktree：先单独 `cd <主仓库绝对路径>` 后单命令 `git fetch origin` 保持 `origin/<DEFAULT_BRANCH>` 新鲜（基线与 PR 前对齐都消费这个 ref；**不用 `git -C`**，理由同「前置检查」，fetch 后回 worktree 继续），再 `python3 ~/.claude/skills/task-orchestrator/scripts/task_workspace.py new fix-issue-<n> --repo <主仓库绝对路径> --branch-prefix fix --base origin/<DEFAULT_BRANCH>`（name ≤41 字符小写；基线必须 origin 默认分支，防止重试时从旧基线起步）。同组 issue 共用此 worktree（name 取最小 issue 号，如 `fix-issue-12`）。仓库附录有子模块/依赖初始化约定的按附录执行。
+1. worktree：先单独 `cd <主仓库绝对路径>` 后单命令 `git fetch origin` 保持 `origin/<DEFAULT_BRANCH>` 新鲜（基线与 PR 前对齐都消费这个 ref；**不用 `git -C`**，理由同「前置检查」，fetch 后回 worktree 继续），再 `python3 ~/.claude/skills/task-orchestrator/scripts/task_workspace.py new fix-issue-<n> --repo <主仓库绝对路径> --branch-prefix fix --base origin/<DEFAULT_BRANCH>`（name ≤41 字符小写；基线必须 origin 默认分支，防止重试时从旧基线起步）。同组 issue 共用此 worktree（name 取最小 issue 号，如 `fix-issue-12`）。仓库附录有子模块/依赖初始化约定的按附录执行——初始化命令经 `--after-new '<命令>'` 传入在树内执行（`new ... --after-new '<初始化命令>'`，经 `/bin/sh -c` 包装、非 0 退出保留现场 exit 3），**不得把初始化脚本路径当 task_workspace.py 的位置参数传入**（argparse 以 unrecognized arguments 拒绝；2026-12-30 审计实证同一目标仓 3 个独立会话复发该形态误用后再试错恢复，烧调用与 token）。
 2. 设计依据先行：按仓库文档（如「设计文档优先」类约定）。实现与既有设计不符的缺陷：在 plan 说明与 PR body 锚定设计文档章节；仓库要求 L2 先写 design 文档的，先文档后代码；仓库无此约定时在 PR body 说清改动理由与影响面。
 3. 实现与测试：严格按目标仓库 AGENTS.md/CLAUDE.md 的测试与评审要求（补哪些测试、跑哪些检查、生成产物同步等）；附录 `<slug>.md` 有具体命令的按附录。**E2E 类 L1 修复：首次 push 前按附录对受影响 spec 做本地预跑**（把 CI 红灯的长往返换成分钟级本地反馈；环境起不来或权限被拒时在 PR body 说明后直接依赖 CI，不绕权限）；**push 前按「gate-infra 处置程序」步骤 2/3 完成 --tier 路径复核与放松信号扫描（全部单元必跑）**——扫描命中也照样 push 开 PR，打 `manual-merge` 并贴命中清单，由人工判定；
 4. 提交信息 `fix: <一句话> (#<n>)`。仓库有子模块的，提交顺序按仓库文档/附录。
