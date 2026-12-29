@@ -3,6 +3,8 @@
 
 全部 ~/.claude/projects/*/*.jsonl 里 mtime 晚于窗口起点的会话，流式抽取审计信号，
 输出紧凑 JSON digest——审计会话只消费 digest，不读 transcript 原文（2.5GB 量级 + 隐私最小面）。
+窗口按行时间戳收紧：start 早于窗口的旧会话（文件 mtime 被新活动刷新）只统计窗口内的行，
+避免跨窗口信号污染；元数据（title/cwd/start/end/bytes）仍取全文件以保可辨识。
 
 抽取信号（对应 SKILL.md 会话信号维度 S1-S7）：
   - 档位与 token 成本（模型分布、usage 求和）
@@ -25,6 +27,7 @@ import json
 import os
 import sys
 import time
+from datetime import datetime
 
 # 权限拒绝的识别关键词（fail-open：识别不出就归普通工具错误，只影响分类不影响计数）
 PERMISSION_KEYWORDS = (
@@ -35,6 +38,34 @@ PERMISSION_KEYWORDS = (
     "rejected",
 )
 MAX_SAMPLE_CHARS = 240
+SKILLS_DIR = os.path.expanduser("~/.claude/skills")
+
+
+def iso_to_epoch(ts):
+    """ISO 时间戳 → epoch 秒；解析失败返回 None（fail-open：该行按窗口内处理）。"""
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def command_word(text, tag):
+    """<tag>/foo args</tag> → 命令词 foo（去斜杠取首 token）；无闭合标签/空内容返回 None。"""
+    open_tag = f"<{tag}>"
+    end = text.find(f"</{tag}>")
+    if end <= 0:
+        return None
+    inner = text[len(open_tag):end].strip()
+    return inner.lstrip("/").split()[0] if inner else None
+
+
+def is_installed_skill(word):
+    """命令词是否对应已装的 user-scope skill（机械判定：目录存在）。
+
+    挡住 /clear、/help 类内建命令混入 skills_invoked（调用频率是 D6 deprecate 判据，宁缺勿污）；
+    插件形态 skill（plugin:name）目录不在 SKILLS_DIR 下，不计入——斜杠命令本身仍进 slash_commands。
+    """
+    return bool(word) and os.path.isdir(os.path.join(SKILLS_DIR, word))
 
 
 def extract_text(content):
@@ -51,21 +82,31 @@ def extract_text(content):
 
 
 def is_noise(text):
-    """注入类/命令包装类文本不算用户话语。"""
+    """注入类文本不算用户话语。斜杠命令包装（command-message/name）不在表内：
+    在调用侧先行归类（见 parse_session_file），放这里会让命名分支变成死代码。"""
     for prefix in (
         "<system-reminder>",
-        "<command-name>",
+        "<command-args>",
         "<local-command",
         "Caveat:",
         "<task-notification>",
+        "Base directory for this skill:",
     ):
         if text.startswith(prefix):
             return True
+    # SKILL.md 正文标题注入（「# <skill 名>… Skill」）窄匹配：只认首行形态，避免误伤手写 markdown 标题
+    first_line = text.split("\n", 1)[0]
+    if first_line.startswith("# ") and first_line.endswith(" Skill"):
+        return True
     return False
 
 
-def parse_session_file(path):
-    """单个 transcript → session digest dict。坏行跳过（transcript 尾部可能有半截行）。"""
+def parse_session_file(path, since_epoch=None):
+    """单个 transcript → session digest dict。坏行跳过（transcript 尾部可能有半截行）。
+
+    since_epoch 非空时按行时间戳收紧窗口：会话 start 早于窗口的旧会话只统计窗口内的行
+    （in_window=False 的行不计任何信号），元数据仍取全文件。
+    """
     sess = {
         "file": path,
         "mtime": os.path.getmtime(path),
@@ -94,6 +135,8 @@ def parse_session_file(path):
         "hook_samples": [],
     }
     seen_cwd = False
+    old_session = False  # 会话 start 早于窗口起点；True 后逐行按时间戳过滤信号
+    last_slash_word = None  # 相邻包装块（message+name 成对出现）按同词去重，只记一次
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             try:
@@ -104,10 +147,17 @@ def parse_session_file(path):
                 continue
             t = d.get("type")
             ts = d.get("timestamp")
+            line_epoch = iso_to_epoch(ts) if ts else None
             if ts:
                 if sess["start"] is None:
                     sess["start"] = ts
+                    old_session = (line_epoch is not None
+                                   and since_epoch is not None
+                                   and line_epoch < since_epoch)
                 sess["end"] = ts
+            in_window = not (old_session
+                             and line_epoch is not None
+                             and line_epoch < since_epoch)
             if sess["session_id"] is None and d.get("sessionId"):
                 sess["session_id"] = d["sessionId"]
             if not seen_cwd and d.get("cwd"):
@@ -117,6 +167,9 @@ def parse_session_file(path):
                 sess["git_branch"] = d["gitBranch"]
             if t == "ai-title" and d.get("title"):
                 sess["title"] = d["title"]
+
+            if not in_window:
+                continue
 
             if d.get("isSidechain"):
                 sess["sidechain_lines"] += 1
@@ -161,16 +214,28 @@ def parse_session_file(path):
                                 if len(sess["error_samples"]) < 2 and txt.strip():
                                     sess["error_samples"].append(txt[:MAX_SAMPLE_CHARS])
                 for text in extract_text(content):
-                    if not text or is_noise(text):
+                    if not text:
+                        continue
+                    # 斜杠命令包装先于 is_noise 归类（放 is_noise 表内会让这里不可达）：
+                    # command-message / command-name → slash_commands；已装 skill 计入
+                    # skills_invoked（slash 触发的调用此前被系统性低估）
+                    word = None
+                    if text.startswith("<command-message>"):
+                        word = command_word(text, "command-message")
+                    elif text.startswith("<command-name>"):
+                        word = command_word(text, "command-name")
+                    if word is not None:
+                        if word != last_slash_word:
+                            sess["slash_commands"].append(word)
+                            if is_installed_skill(word):
+                                sess["skills_invoked"].append(word)
+                        last_slash_word = word
+                        continue
+                    last_slash_word = None
+                    if is_noise(text):
                         continue
                     if text.startswith("[Request interrupted"):
                         sess["interrupts"] += 1
-                        continue
-                    if text.startswith("<command-name>"):
-                        # <command-name>/foo</command-name>
-                        end = text.find("</command-name>")
-                        if end > 0:
-                            sess["slash_commands"].append(text[len("<command-name>"):end])
                         continue
                     sess["user_msgs"] += 1
                     sess["user_texts"].append(text.strip()[:MAX_SAMPLE_CHARS])
@@ -225,7 +290,7 @@ def collect(projects_dir, since_epoch):
                 continue
             scanned_files += 1
             try:
-                sessions.append(parse_session_file(path))
+                sessions.append(parse_session_file(path, since_epoch))
             except OSError as e:
                 print(f"warn: skip unreadable {path}: {e}", file=sys.stderr)
     sessions.sort(key=lambda s: s["mtime"], reverse=True)
