@@ -22,11 +22,11 @@ description: GitHub issue 自动分诊与批量修复批处理（user scope，�
 - wrapper（`run-batch.zsh`）已机械校验：`REQUIRED_BINS` 二进制在 PATH（launchd 下由 wrapper 注入 homebrew/maven 等）、PID 互斥锁（锁按 slug 隔离）；**主 checkout 状态无关**（2026-12-27 起不再校验 branch/clean）：worktree 一律基于 `origin/<DEFAULT_BRANCH>`，批次不在主树做任何写操作，其他会话占用主树不阻塞轮次；
 - **可读性前置（fail-closed 下必须先验）**：实际 Read 目标仓库的配置 `~/.claude/auto-issue/repos/<slug>.zsh` 与附录 `<slug>.md`（存在时）；被权限拒绝说明目录未进 `EXTRA_DIRS`/allow，静默跳过 = 仓库专属规则整体丢失、会话凭记忆编造规则继续跑——此时本轮直接结束并在报告说明，不得凭记忆补写规则继续跑；
 - agent 侧仍须确认：`gh auth status` 可用；仓库级外部依赖（数据库、字体、镜像源变量等）按仓库文档自检，不满足则本轮结束并说明；
-- headless 会话权限是 allowlist fail-closed：未 allow 的工具调用会直接失败。复合命令逐段校验（deny 对每段生效）：worktree 内的 git 操作用 `cd <worktree> && git ...`，**不要用 `git -C`**（单条命令只按前缀匹配，会绕过逐段 deny）；`gh api` 默认未授权，读 PR 评论用 `gh pr view <PR> --comments`。被拒时拆开重试或换等价写法，不要绕。
+- headless 会话权限是 allowlist fail-closed：未 allow 的工具调用会直接失败。复合命令逐段校验（deny 对每段生效）：worktree 内的 git 操作**先单独 `cd <worktree>`（cwd 跨 Bash 调用持久）再逐条 git**——`cd <worktree> && git add && git commit` 类复合会被 harness 以「changes directory before running a version-control command」机械拒绝（2026-12-29 批次实测）；**不要用 `git -C`**（单条命令只按前缀匹配，会绕过逐段 deny）；`gh api` 默认未授权，读 PR 评论用 `gh pr view <PR> --comments`。被拒时拆开重试或换等价写法，不要绕。
 - **权限友好写法（2026-12-29 沉淀，目标：前置阶段零拒绝轮次）**——同型拒绝每轮重犯，以下为实测等价写法，首查即用：
-  - 探活/状态类命令一律**单命令**，不写 `&&`/`;`/`|` 复合——复合含未 allow 段即 requires approval，headless 必拒；拆成单命令后各条仍过 allowlist，不绕任何 deny。worktree 内 git 操作仍按上条用 `cd <worktree> && git ...`，不在本条范围；
-  - PG 探活统一：`python3 -I -c "import socket; socket.create_connection(('<host>',<port>),3)"`（exit 0 即可达；主机/端口按仓库附录，缺省 127.0.0.1:5432）；**`nc -z` / `pg_isready` 不作首查**（requires approval）；
-  - `~/.claude/auto-issue/repos/` 下已知文件名（`<slug>.zsh` / `<slug>.md`）的读取走 Read 工具（需 `EXTRA_DIRS` 含该目录；被拒按可读性前置处理，本轮结束）；orchestrator-reviews 的批次报告暂无会话侧可用的列举路径，`ls` 被拒即跳过交接阅读并在报告注明；
+  - 探活/状态类命令一律**单命令**，不写 `&&`/`;`/`|` 复合——复合含未 allow 段即 requires approval，headless 必拒；拆成单命令后各条仍过 allowlist，不绕任何 deny。worktree 内 git 操作不在本条范围，按上条「单独 `cd <worktree>` + 逐条 git」执行；
+  - PG 探活统一：`python3 -I -c "import socket; socket.create_connection(('<host>',<port>),3)"`（exit 0 即可达；主机/端口按仓库附录，缺省 127.0.0.1:5432；`<port>` 替换为整数字面量、不带引号，如 `('127.0.0.1',5432)`）；**`nc -z` / `pg_isready` 不作首查**（requires approval）；
+  - `~/.claude/auto-issue/repos/` 下已知文件名（`<slug>.zsh` / `<slug>.md`）的读取走 Read 工具（需 `EXTRA_DIRS` 含该目录；被拒按可读性前置处理，本轮结束）；orchestrator-reviews 的最新交接报告优先读 wrapper 落的固定名副本 `<WORKSPACES>/latest-issue-batch.md`（已知路径，`--add-dir` 内 Read 可达，无需列举），副本不存在再回退 `ls -t` 列举，列举被拒即跳过交接阅读并在报告注明；
   - **重试上限：同型命令同型拒绝最多试 1 次，第二次起即换写法或跳过；跳过仅限非必验项**——可读性前置与 `gh auth` / 仓库级外部依赖等必验项无等价写法时按不满足处理，本轮结束并在报告说明。
 - 环境变量：`ISSUE_BATCH_SIZE`（默认 3）、`ISSUE_PARALLEL` 已废弃（2026-12-25 起固定串行，变量仅为旧配置兼容保留）；
 - 标签体系：`auto-fix`（绿，排队）、`needs-human`（橙红，转人工）、`lvl:L0|L1|L2`（分层排序）、`dom:<domain>`（互斥键；配置 `DOM_LABELS` 为空则不打 dom 标签，对应互斥约束失效）、`gate-infra`（紫，门禁基建单元标记——分诊预判或 PR 级机械复核命中即打，处置分流见「gate-infra 处置程序」）、`manual-merge`（打在 PR 上：放松扫描或审查发现放松型改动，请求人工合入）。标签不存在时先创建。
@@ -111,7 +111,7 @@ description: GitHub issue 自动分诊与批量修复批处理（user scope，�
 
 ### 恢复检查（每轮阶段 2 开始前）
 
-**先读交接**：`ls -t ~/.claude/orchestrator-reviews/<repo 目录名>/` 取最近一份批次报告读一遍（管道截断版在 headless 下可能 requires approval；列举被拒即跳过交接阅读并在报告注明）——上轮止损原因、下轮建议、观察到的环境坑。**报告只是叙事交接，不复制状态**：队列以 GitHub 标签为准、worktree/分支以 git 与 PR 状态为准，文档与系统冲突时信系统。
+**先读交接**：优先 Read `$WORKSPACES/latest-issue-batch.md`（wrapper 收尾把最新批次报告复制到此固定名，已知路径 Read 可达，无需列举）；不存在再回退 `ls -t ~/.claude/orchestrator-reviews/<repo 目录名>/` 列举（headless 下部分复合形式 requires approval；列举被拒即跳过交接阅读并在报告注明）——上轮止损原因、下轮建议、观察到的环境坑。**报告只是叙事交接，不复制状态**：队列以 GitHub 标签为准、worktree/分支以 git 与 PR 状态为准，文档与系统冲突时信系统。
 
 `python3 ~/.claude/skills/task-orchestrator/scripts/task_workspace.py list --repo <主仓库绝对路径>`：
 残留的 `fix-issue-*` 工作区，若已有对应 open PR → 复用续作（先 merge `origin/<DEFAULT_BRANCH>` 再续）；无 PR → `task_workspace.py done <name> --repo <路径> --delete-branch` 一并删树与分支（`new` 对已存在分支忽略 `--base`，残留分支必须删掉重建，避免从旧基线续修）。取批时对每个 issue 先查 `git rev-parse --verify refs/heads/fix/fix-issue-<n>`：分支残留但无 worktree 且无 open PR 的，`git branch -D` 删掉。
@@ -155,7 +155,7 @@ description: GitHub issue 自动分诊与批量修复批处理（user scope，�
 
 ## 阶段 3：报告
 
-落 `<WORKSPACES>/<日期>-issue-batch.md`（Write 工具可正常写，workspaces 在 `--add-dir` 授权内）。**不要尝试直接写 `~/.claude/orchestrator-reviews/`**——`~/.claude` 是内建敏感目录，文件权限规则对其不生效，连 Bash `tee`/`mv` 落位实测也会被拒（2026-12-26 r2/r3、12-27 三轮降级证据）；收尾由 `run-batch.zsh` 的普通 shell 逻辑统一挪回规范位置，同名冲突自动加 `-r2`/`-r3` 后缀，会话不再自行落位、也不留「请挪回」说明：
+落 `<WORKSPACES>/<日期>-issue-batch.md`（Write 工具可正常写，workspaces 在 `--add-dir` 授权内）。**不要尝试直接写 `~/.claude/orchestrator-reviews/`**——`~/.claude` 是内建敏感目录，文件权限规则对其不生效，连 Bash `tee`/`mv` 落位实测也会被拒（2026-12-26 r2/r3、12-27 三轮降级证据）；收尾由 `run-batch.zsh` 的普通 shell 逻辑统一挪回规范位置，同名冲突自动加 `-r2`/`-r3` 后缀，并把最新报告复制一份固定名 `<WORKSPACES>/latest-issue-batch.md` 供下轮恢复检查 Read（见「恢复检查」），会话不再自行落位、也不留「请挪回」说明：
 
 - 分诊：新增 fix x / needs-human x（附理由）/ dup x（附主 issue）；轮末复分诊贡献的条目单独注明（issue 号 + 留待下轮消费）；
 - 修复：每 issue 的 PR 链接、tier、合入状态、关键验证结果、L2 审查结论；

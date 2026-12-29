@@ -132,6 +132,7 @@ move_reports() {
   # **/ 兜子目录：12-28 有一轮把报告降级进 tmp-auto-issue/ 子目录，顶层 glob 扫不到
   for f in "$WORKSPACES"/**/*issue-batch*.md(N); do
     base="${f:t}"
+    [[ "$base" == latest-issue-batch.md ]] && continue  # 固定名交接副本留在 WORKSPACES，不挪回
     if [[ -e "$REPORT_DIR/$base" ]]; then
       stem="${base:r}"
       n=2
@@ -142,6 +143,20 @@ move_reports() {
     fi
     mv "$f" "$cand" && echo "[run-batch] report moved: $f -> $cand"
   done
+}
+
+# 交接可读性（2026-12-29，issue #19）：报告挪回 REPORT_DIR 后复制一份固定名到 WORKSPACES
+# ——headless 会话对已知路径 Read 可达，下轮恢复检查不再依赖 `ls -t` 列举（列举动作在
+# headless 部分复合形式下 requires approval，PR #17 审查 MAJOR-1 的真等价路径）。
+publish_latest_report() {
+  local latest
+  latest=("$REPORT_DIR"/*issue-batch*.md(Nom[1]))
+  if [[ -n "${latest[1]:-}" ]]; then
+    cp "$latest[1]" "$WORKSPACES/latest-issue-batch.md" \
+      && echo "[run-batch] latest report copied: ${latest[1]:t} -> $WORKSPACES/latest-issue-batch.md"
+  else
+    echo "[run-batch] no issue-batch report in REPORT_DIR, skip latest copy"
+  fi
 }
 
 PROMPT="读取 $HOME/.claude/skills/auto-issue/SKILL.md，严格按其执行一轮完整批处理（目标仓库 slug=$SLUG，仓库 $REPO_PATH，默认分支 $DEFAULT_BRANCH：前置检查 → 阶段1 分诊 → 阶段2 修复 → 轮末复分诊 → 阶段3 报告）。"
@@ -164,5 +179,6 @@ RUN_CLAUDE=(claude)
     rc=$?
     echo "== issue batch end $(date +%Y%m%d-%H%M%S) exit=$rc =="
     move_reports
+    publish_latest_report
   fi
 } >> "$LOG" 2>&1
