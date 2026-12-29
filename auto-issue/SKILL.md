@@ -44,7 +44,7 @@ description: GitHub issue 自动分诊与批量修复批处理（user scope，�
 | fix L0 | 纯文档/文案/注释/用例整理，不动行为 |
 | fix L1 | 与既有约定/设计不符的缺陷修复或小范围补齐；不触仓库文档定义的高风险面（契约/状态机/迁移/锁与并发/跨模块，以仓库 AGENTS.md 工作流分级为准） |
 | fix L2 | 触及仓库文档定义的高风险面；仍自动修，但必须走仓库定义的完整 L2 流程（含 MODEL_REVIEW） |
-| gate-infra（打 `gate-infra` 标签） | 命中门禁基建（分诊文本提示或 PR 级机械复核）——处置全按「gate-infra 处置程序」分流：外延型自动修（附加要求生效）；绝对裁决面 / 放松信号命中 / 任一步判定失败 → needs-human |
+| gate-infra（打 `gate-infra` 标签） | 命中门禁基建（分诊文本提示或 PR 级机械复核）——处置全按「gate-infra 处置程序」分流：外延型自动修（附加要求生效）；裁决面按 tier 分流——仓库 JSON `absolute_reviewable` 清单走受审自动修（强制 MODEL_REVIEW 自利检查），仍判 `absolute` 的 / 放松信号命中 / 任一步判定失败 → needs-human |
 | needs-human / needs-design | 需要新的业务或产品决策，仓库文档/既有设计中找不到依据 |
 | needs-human / ops | 部署、发布验证、历史数据修复、凭据等机器外动作 |
 | needs-human / cross-repo | 需另一仓库先行 |
@@ -56,13 +56,14 @@ description: GitHub issue 自动分诊与批量修复批处理（user scope，�
 
 ### gate-infra 处置程序（2026-12-29 起，取代「一律转人工」）
 
-背景：仓库自身合入政策若已允许**受审的**门禁基建改动（如「门禁基建按 L2 走 MODEL_REVIEW + CI 绿后自动合入」这类政策），无人值守批处理可循同一政策修**外延型**门禁基建；不可触碰的是裁决面与放松型改动——裁判不得改自己的规则。**前提**：目标仓库的 L2 流程含独立审查环节（MODEL_REVIEW / design-reviewer 等）；仓库没有独立审查环节的，gate-infra 一律 needs-human。
+背景：仓库自身合入政策若已允许**受审的**门禁基建改动（如「门禁基建按 L2 走 MODEL_REVIEW + CI 绿后自动合入」这类政策），无人值守批处理可循同一政策修**外延型**门禁基建。裁决面原属不可触碰（裁判不得改自己的规则）；2026-12-29 起仓库 JSON 可声明 `absolute_reviewable` 档开放受审自动修——裁决面改动不再一律止损，改为**强制独立 Opus 审查 + 自利/裁决语义检查**后合入（JSON 未声明该档的仓库，裁决面仍一律 needs-human）；放松型改动依旧绝对禁止。**前提**：目标仓库的 L2 流程含独立审查环节（MODEL_REVIEW / design-reviewer 等）；仓库没有独立审查环节的，gate-infra（含 absolute_reviewable）一律 needs-human。
 
 判定按以下**有序机械步骤**执行，任一步无法给出肯定答案 → needs-human；不靠直觉归类，先排除、后归类：
 
-1. **分诊预判**：issue 文本命中 `GATE_INFRA_PATHS` 提示 → 打 `gate-infra` + `lvl:L2`（+ `dom:门禁`，E2E 基建用 `dom:E2E`），评论注明「外延/裁决由 PR 级机械复核定，命中裁决面或放松信号会回退人工」。文本不命中不等于不是——步骤 2 兜底。
-2. **PR 级机械复核（每单元 push 前必跑，权威判定）**：`git diff --submodule=diff origin/<DEFAULT_BRANCH>...HEAD > <workspaces>/unit-<n>.diff` 后跑 `python3 -I ~/.claude/skills/auto-issue/scripts/scan-gate-diff.py --tier ~/.claude/auto-issue/repos/<slug>.json <diff>`，逐文件按脚本输出的 tier verdict 分流（**必须带 `--submodule=diff`**：子模块的指针变更只有展开后内部路径才进 diff，否则子模块路径清单条目不可达；diff 出现未展开的 `Subproject commit` 行即按放松信号命中处理。清单真源是 `<slug>.json`，仓库附录文字为其镜像；不变量：四类并集 = 仓库 policy isGateInfra 全集——改仓库 policy isGateInfra 时，用其路径测试矩阵对 --tier 复核，policy 判 gate 而 JSON 判 non-gate 即违不变量）：
+1. **分诊预判**：issue 文本命中 `GATE_INFRA_PATHS` 提示 → 打 `gate-infra` + `lvl:L2`（+ `dom:门禁`，E2E 基建用 `dom:E2E`），评论注明「外延/裁决由 PR 级机械复核定，命中放松信号会回退人工，裁决面按仓库清单分流（止损或受审自动修）」。文本不命中不等于不是——步骤 2 兜底。
+2. **PR 级机械复核（每单元 push 前必跑，权威判定）**：`git diff --submodule=diff origin/<DEFAULT_BRANCH>...HEAD > <workspaces>/unit-<n>.diff` 后跑 `python3 -I ~/.claude/skills/auto-issue/scripts/scan-gate-diff.py --tier ~/.claude/auto-issue/repos/<slug>.json <diff>`，逐文件按脚本输出的 tier verdict 分流（**必须带 `--submodule=diff`**：子模块的指针变更只有展开后内部路径才进 diff，否则子模块路径清单条目不可达；diff 出现未展开的 `Subproject commit` 行即按放松信号命中处理。清单真源是 `<slug>.json`，仓库附录文字为其镜像；不变量：全部清单类并集 = 仓库 policy isGateInfra 全集——改仓库 policy isGateInfra 时，用其路径测试矩阵对 --tier 复核，policy 判 gate 而 JSON 判 non-gate 即违不变量）：
    - `absolute` → needs-human，本单元止损；
+   - `absolute-reviewable` → 裁决面受审自动修（仓库 JSON `absolute_reviewable` 清单声明）：按外延型全流程走（步骤 3 放松扫描照跑，命中即止损），且 **MODEL_REVIEW 强制不可省**——reviewer prompt 附加「绝对裁决面逐字块」（见 gate-infra 单元附加要求第 2 条），marker 在外延条件之上追加要求审查输出「裁决面改动：无自利，无裁决语义变更」；审查发现自利或裁决语义变更 → 止损转人工（`manual-merge`）；
    - `semi+removals` → needs-human；`semi-clean` → 外延型候选（semi 文件仅 mode 变更等零内容 diff 按 semi+removals 处理）；
    - `extension` → 外延型候选；
    - 全部 `non-gate` → 普通单元，摘 `gate-infra` 标签，并按仓库分级重判 lvl（分诊预打的 `lvl:L2` 不作数）。
@@ -89,12 +90,12 @@ description: GitHub issue 自动分诊与批量修复批处理（user scope，�
 动因：needs-human 池中一部分实为「简单裁决」——issue 已给出互斥候选，其中一个选项可由仓库既有文本直接推导，人工拍板只是确认。这类委托 opus 子代理（审查档，spawn 子代理必须 opus 档）在阶段 1 内完成，不再逐个问人。核心契约：**opus 只做规则适用，不做规则制定**——翻案的唯一合法理由是「仓库文本已经决定了答案」，不是「方案更优」。
 
 - **触发与预算**：每轮阶段 1 内执行一次（轮末复分诊不含此步）；只审「无任何 `复裁决（opus）` / `分诊裁决` 评论」的 needs-human open issue——每个 issue 至多被复裁决一次，操作者拍板与模型维持都算终局，此后不再重审（确要重审先人工删标记评论）。翻案每轮 ≤5 个，超出留下一轮（防单轮方差放大）。
-- **机械预筛（先于模型，fail-closed，不过不给模型看）**：①正文给出互斥候选方向；②不命中仓库附录门禁基建清单的 priority_absolute 类路径（各仓库附录/JSON 具体清单为准，典型：policy 脚本、AGENTS.md、CI 配置、门禁自检测试、覆盖率裁决脚本）；③类别非 ops / cross-repo / needs-info / 依赖生产数据或外部环境（发布验证、历史数据修复、机器配置一律跳过）。
+- **机械预筛（先于模型，fail-closed，不过不给模型看）**：①正文给出互斥候选方向；②不命中各仓库仍保留 needs-human 止损的门禁清单路径（JSON 中 `priority_absolute` / `dotdir_absolute` 类；`absolute_reviewable` 已开放受审自动修，不在排除之列——各仓库 JSON 具体清单为准）；③类别非 ops / cross-repo / needs-info / 依赖生产数据或外部环境（发布验证、历史数据修复、机器配置一律跳过）。
 - **裁决契约（grounded-only）**：opus 的每个翻案 verdict 必须给出「仓库文档路径 + 章节 + 原文引文」作为唯一依据，且引文须能直接推出唯一选项；推不出的（新产品规则、状态机扩展、门禁严格度取舍、无文本依据的仓库约定选型）一律维持 needs-human。不产生 close 动作——「接受现状」类 verdict 也只评论维持，关闭留给人工。
 - **机械回验（主会话执行，防幻觉引文）**：对每个翻案，主会话 Read 引文所在文档，核对路径存在、引文在场、语义确支持该选项；任一不成立 → 维持 needs-human。
 - **动作与审计**：翻案 → 移除 needs-human、打 `auto-fix` + `lvl:*` +（配置了 DOM_LABELS 时）`dom:*`，评论 `**复裁决（opus）**：<选项>；依据：<路径 §n>「引文」`；L2 照走完整 MODEL_REVIEW + marker——复裁决只改变「要不要问人」，不降低执行面任何门禁。维持 → 评论一行 `**复裁决（opus）**：维持 needs-human，<原因>`。批次报告单列「模型裁决」小节（issue、选项、依据、回验结果）；操作者反转只需改回 needs-human 标签（评论保留作审计，不触发重审）。
 
-红线不因裁决权下放松动：gate-infra 绝对裁决面、放松信号、ops、跨库、生产数据类永远到不了 opus 这一步；翻案单元与人工入队单元走完全相同的 PR 级机械复核与放松扫描。
+红线不因裁决权下放松动：仍判 `absolute` 的裁决面（`priority_absolute` / `dotdir_absolute`）、放松信号、ops、跨库、生产数据类永远到不了 opus 这一步；翻案单元与人工入队单元走完全相同的 PR 级机械复核与放松扫描。
 
 ## 阶段 2：修复
 
@@ -134,8 +135,10 @@ description: GitHub issue 自动分诊与批量修复批处理（user scope，�
 
 1. MODEL_REVIEW 的 reviewer prompt 必须逐字包含以下块（只填仓库根 / HEAD / diff 范围 / 文件清单四锚点，其余不得改写）：
    > 本 PR 触门禁基建（外延型）。请逐 hunk 列出「对门禁裁判范围的影响：扩大 / 不变 / 缩小」，并单独输出一行「放松型改动：无」；发现任何放松门禁裁决语义的改动（降阈值、加豁免、删校验、缩必跑 job、改裁决脚本语义）即 P0。会话已跑 scan-gate-diff.py 且无命中（扫描输出附后）。
-2. PR body 与批次报告显著标注 `gate-infra（外延型）`，列出命中的门禁路径前缀与扫描结论；marker 仅在扫描干净、审查输出「放松型改动：无」且 P0=0、P1=0 后允许发出；
-3. 扫描或审查发现放松型改动、或执行中途发现改动实为裁决型（如必须动裁决脚本语义或规则书才能修）→ **立即止损转人工，不得摘 hunk 重推续跑**。合入路径与普通 L2 相同（按仓库 MERGE_POLICY）。
+2. **绝对裁决面逐字块（`absolute-reviewable` 单元在外延块之外逐字追加，两块都不得改写）**：
+   > 本 PR 触门禁绝对裁决面（规则书/裁决脚本/门禁自检测试/覆盖率裁决）。请在逐 hunk 影响表之外单独确认三点：①裁决语义不变——阈值、豁免、必跑 job、合入条件、requiredJobs 镜像关系保持不变；②无自利——不扩大自动合入面、不减少人工介入点、不给后续自动修降低门禁；③行为改动可由仓库既有文本唯一推出（issue 处方 + 设计文档/AGENTS.md 引文），不是新产品规则。①或②不成立即 P0；③不成立按 needs-design 止损。末尾单独输出一行「裁决面改动：无自利，无裁决语义变更」。会话已跑 scan-gate-diff.py 且无命中（扫描输出附后）。
+3. PR body 与批次报告显著标注 `gate-infra（外延型）`（`absolute-reviewable` 单元标注 `gate-infra（裁决面·受审）`），列出命中的门禁路径前缀与扫描结论；marker 仅在扫描干净、审查输出「放松型改动：无」（裁决面单元追加「裁决面改动：无自利，无裁决语义变更」）且 P0=0、P1=0 后允许发出；
+4. 扫描或审查发现放松型改动、裁决面单元审查发现自利或裁决语义变更、或执行中途发现改动实为规则制定（如需要改裁决语义或新增仓库规则才能修）→ **立即止损转人工，不得摘 hunk 重推续跑**。合入路径与普通 L2 相同（按仓库 MERGE_POLICY）。
 
 ### 止损（单 issue 触发即放弃转人工，继续下一个）
 
@@ -143,7 +146,7 @@ description: GitHub issue 自动分诊与批量修复批处理（user scope，�
 - L2 的 P0 两轮未闭环（仓库文档定义了类似流程的按其口径）；
 - 同一改动连续 3 轮审查仍有 BLOCKER/MAJOR；
 - 执行中发现实为 needs-design / ops / cross-repo / 自利·裁决型 gate-infra（分诊误判；外延型 gate-infra 不是止损理由）；
-- 外延型 gate-infra 单元的放松信号扫描或 MODEL_REVIEW 发现放松型改动 → 立即止损转人工，不进入「修复后重审」。
+- 外延型 gate-infra 单元的放松信号扫描或 MODEL_REVIEW 发现放松型改动，或裁决面（absolute-reviewable）单元审查发现自利/裁决语义变更 → 立即止损转人工，不进入「修复后重审」。
 
 止损动作：`gh issue edit <n> --remove-label auto-fix --add-label needs-human` + 评论说明卡在哪一步、已尝试什么。
 

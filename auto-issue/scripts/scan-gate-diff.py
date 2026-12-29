@@ -8,9 +8,10 @@
       空输入按 2 处理（「写文件静默 no-op」故障类的产物形态就是空文件）。
   路径分档:
       python3 -I scan-gate-diff.py --tier ~/.claude/auto-issue/repos/<slug>.json <diff文件|'-'>
-      对 diff 每个文件输出 tier verdict（absolute / semi+removals / semi-clean / extension /
-      non-gate）。退出码 0 全部非门禁 / 1 有门禁文件 / 2 错误。不变量：JSON 四类并集 = 仓库
-      policy isGateInfra 全集；仓库 policy 新增门禁路径必须同步 JSON。
+      对 diff 每个文件输出 tier verdict（absolute / absolute-reviewable / semi+removals /
+      semi-clean / extension / non-gate）。退出码 0 全部非门禁 / 1 有门禁文件 / 2 错误。
+      不变量：JSON 全部清单类并集 = 仓库 policy isGateInfra 全集；仓库 policy 新增门禁路径
+      必须同步 JSON。
 
 命中≠放松：误报可接受（如新脚本末尾合法的 exit 0、console.warn），命中清单供人工判定；
 clean 也不承诺语义级豁免不存在——检查脚本内的早返回/条件跳过不在行级扫描能力内，由
@@ -196,7 +197,7 @@ def tier_of(path, cfg):
     `package.json` 等显式条目不被 semi 的根通配（`^*.xml` 等）截住；再按类序找通配项。
     """
     for exact in (True, False):
-        for tier in ("priority_absolute", "semi", "extension", "dotdir_absolute"):
+        for tier in ("priority_absolute", "absolute_reviewable", "semi", "extension", "dotdir_absolute"):
             for pat in cfg.get(tier, []):
                 has_wc = any(c in pat for c in "*?[")
                 if exact != (not has_wc):
@@ -247,19 +248,24 @@ def scan_tier(diff_text, cfg):
         settle(fs)
     out = []
     for path in order:
-        # 改名录离旧门禁路径 = 拆门禁：旧路径按 needs-human 侧判定（R3-M1）
+        # 改名录离旧门禁路径 = 拆门禁：旧路径按保守侧判定（R3-M1）
         old = renames.get(path)
         if old:
             old_tier = tier_of(old, cfg)
             if old_tier != "non-gate":
-                v = "absolute" if old_tier in ("priority_absolute", "dotdir_absolute") \
-                    else "semi+removals"
+                if old_tier in ("priority_absolute", "dotdir_absolute"):
+                    v = "absolute"
+                elif old_tier == "absolute_reviewable":
+                    v = "absolute-reviewable"
+                else:
+                    v = "semi+removals"
                 out.append((old, v))
         tier = tier_of(path, cfg)
         v = files[path]
         if tier == "semi" and v == "no-content-change":
             v = "semi+removals"  # mode 变更等零内容 diff 对门禁文件同样保守处理（R3-MINOR1）
         verdict = {"priority_absolute": "absolute", "dotdir_absolute": "absolute",
+                   "absolute_reviewable": "absolute-reviewable",
                    "semi": v, "extension": "extension",
                    "non-gate": "non-gate"}.get(tier, tier)
         out.append((path, verdict))
