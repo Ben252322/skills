@@ -132,6 +132,7 @@ move_reports() {
   # **/ 兜子目录：12-28 有一轮把报告降级进 tmp-auto-issue/ 子目录，顶层 glob 扫不到
   for f in "$WORKSPACES"/**/*issue-batch*.md(N); do
     base="${f:t}"
+    [[ "$base" == latest-issue-batch.md ]] && continue  # 固定名交接副本留在 WORKSPACES，不挪回
     if [[ -e "$REPORT_DIR/$base" ]]; then
       stem="${base:r}"
       n=2
@@ -142,6 +143,29 @@ move_reports() {
     fi
     mv "$f" "$cand" && echo "[run-batch] report moved: $f -> $cand"
   done
+}
+
+# 交接可读性（2026-12-29，issue #19）：报告挪回 REPORT_DIR 后复制一份固定名到 WORKSPACES
+# ——headless 会话对已知路径 Read 可达，下轮恢复检查不再依赖 `ls -t` 列举（列举动作在
+# headless 部分复合形式下 requires approval，PR #17 审查 MAJOR-1 的真等价路径）。
+publish_latest_report() {
+  local latest
+  # om=mtime 降序（最新在前），[1] 取最新；Om 才是升序（最旧）——方向与直觉相反
+  latest=("$REPORT_DIR"/*issue-batch*.md(Nom[1]))
+  if [[ -n "${latest[1]:-}" ]]; then
+    # 原子写：cp 失败时清掉旧副本，让「副本不存在 → 会话回退 ls -t」保持可信，
+    # 不留下被会话当最新交接消费的过期副本；清理只由 cp/mv 失败触发（成功 echo
+    # 失败不误删正确副本），return 保住「cp 失败 → 退出码非 0」的 wrapper 契约
+    if cp "$latest[1]" "$WORKSPACES/latest-issue-batch.md.tmp" \
+      && mv -f "$WORKSPACES/latest-issue-batch.md.tmp" "$WORKSPACES/latest-issue-batch.md"; then
+      echo "[run-batch] latest report copied: ${latest[1]:t} -> $WORKSPACES/latest-issue-batch.md"
+      return 0
+    fi
+    rm -f "$WORKSPACES/latest-issue-batch.md" "$WORKSPACES/latest-issue-batch.md.tmp"
+    echo "[run-batch] latest copy failed, stale copy removed"
+    return 1
+  fi
+  echo "[run-batch] no issue-batch report in REPORT_DIR, skip latest copy"
 }
 
 PROMPT="读取 $HOME/.claude/skills/auto-issue/SKILL.md，严格按其执行一轮完整批处理（目标仓库 slug=$SLUG，仓库 $REPO_PATH，默认分支 $DEFAULT_BRANCH：前置检查 → 阶段1 分诊 → 阶段2 修复 → 轮末复分诊 → 阶段3 报告）。"
@@ -164,5 +188,6 @@ RUN_CLAUDE=(claude)
     rc=$?
     echo "== issue batch end $(date +%Y%m%d-%H%M%S) exit=$rc =="
     move_reports
+    publish_latest_report
   fi
 } >> "$LOG" 2>&1
