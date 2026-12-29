@@ -120,12 +120,42 @@ CHECKS="$WORKSPACES/skills-check.json"
 {
   echo "== skill audit start $STAMP repo=$REPO_PATH (model=$MODEL launcher=${CLAUDE_LAUNCHER:-none} since=$(date -r $SINCE_EPOCH +%Y-%m-%dT%H:%M:%S)) =="
 
-  python3 -I "$SKILL_DIR/scripts/collect_sessions.py" \
-    --since-epoch "$SINCE_EPOCH" --out "$DIGEST" --max-total-bytes "$MAX_DIGEST_BYTES" \
-    || { echo "collect_sessions failed"; exit 1 }
+  # 先检查后收集：部署自愈必须在 collect 消费（可能是旧的）抽取器之前完成
   python3 -I "$SKILL_DIR/scripts/check_skills.py" \
     --repo "$REPO_PATH" --out "$CHECKS" \
     || { echo "check_skills failed"; exit 1 }
+
+  # 部署自愈：安装副本落后 repo（repo-first，install 仅为部署产物）会让当轮审计拿旧代码跑
+  # （2026-12-30 实证：旧抽取器把窗口外陈旧会话计进统计）。仅同步 skill-audit/ 目录；
+  # only_in_install 非空 = 安装位被绕过 repo-first 改过，机器不得反向覆盖——跳过同步
+  # 照常审计，drift 留给审计会话按需转人工。
+  HEAL_RC=0
+  python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+drift = ((d.get("skills") or {}).get("skill-audit") or {}).get("drift")
+if not drift:
+    sys.exit(0)
+if drift.get("only_in_install"):
+    sys.exit(4)
+sys.exit(3)
+' "$CHECKS" >/dev/null 2>&1 || HEAL_RC=$?
+  if [[ "$HEAL_RC" == 3 ]]; then
+    echo "skill-audit install drift behind repo; self-heal sync $REPO_PATH/skill-audit/ -> $SKILL_DIR/"
+    rsync -a --delete "$REPO_PATH/skill-audit/" "$SKILL_DIR/" \
+      || { echo "self-heal rsync failed"; exit 1 }
+    python3 -I "$SKILL_DIR/scripts/check_skills.py" \
+      --repo "$REPO_PATH" --out "$CHECKS" \
+      || { echo "check_skills (post-heal) failed"; exit 1 }
+  elif [[ "$HEAL_RC" == 4 ]]; then
+    echo "skill-audit install has repo-absent files; NOT syncing (avoid reverse-cover), continuing on installed copy"
+  elif [[ "$HEAL_RC" != 0 ]]; then
+    echo "self-heal probe failed rc=$HEAL_RC; continuing without heal"
+  fi
+
+  python3 -I "$SKILL_DIR/scripts/collect_sessions.py" \
+    --since-epoch "$SINCE_EPOCH" --out "$DIGEST" --max-total-bytes "$MAX_DIGEST_BYTES" \
+    || { echo "collect_sessions failed"; exit 1 }
 
   WINDOW_DAYS=$(( ( $(date +%s) - SINCE_EPOCH + 86399 ) / 86400 ))
   PROMPT="读取 $HOME/.claude/skills/skill-audit/SKILL.md，严格按其执行一轮完整审计（仓库 $REPO_PATH；会话 digest=$DIGEST，仓库机械检查=$CHECKS，窗口约 ${WINDOW_DAYS} 天：$(date -r $SINCE_EPOCH +%Y-%m-%d) 至今；本轮新建 issue 上限 $AUDIT_MAX_ISSUES；报告落 $WORKSPACES/${RUN_DATE}-skill-audit.md）。"
