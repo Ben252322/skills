@@ -1,0 +1,7 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [ { "type": "command", "command": "python3 -I ~/.claude/skills/no-comments/scripts/guard_push_comments.py", "timeout": 30 } ] }
+    ]
+  }
+}
