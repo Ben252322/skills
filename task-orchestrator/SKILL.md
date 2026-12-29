@@ -115,7 +115,7 @@ python3 <SKILL_DIR>/scripts/finish_unit.py --repo OWNER/REPO --pr N [--issues "1
 
 - **Stop hook（stop_guard.py）**：每次尝试结束回合都读账本。还有 ready 任务就拒绝结束并点名待派任务——所以「要不要继续？」永远不需要问，继续是已授权的。有任务 `running` 时放行结束，完成通知会唤醒会话。同一账本连续 3 次被拦而账本无实质进展（仅 `(id, status)` 变化算进展，记 note 不算）则放行并提示 stalled，防死锁；hook 自身出错一律放行，绝不卡死会话。
 - **SessionStart hook（session_context.py）**：compaction/resume 后自动把账本全文注回上下文；新会话与 /clear 会提示同目录遗留的未关账本，可用 `adopt` 接管。
-- **PreToolUse 守卫（user scope settings.json，跨库）**：`guard_git_push.py`（force-push/no-verify/保护分支直推/`gh pr merge` 全拦）与 `guard_fg_sleep.py`（主会话前台 `sleep ≥60s` 拒绝，指向后台 `wait_for_gate.py`）——两者 fail-open，自身出错放行不卡会话。装了 no-comments skill 时另有 `guard_push_comments.py`（普通 push 前 diff 注释扫描，阻断级 findings 拒绝，fail-open 同款，安装见其 INSTALL.md）。
+- **PreToolUse 守卫（user scope settings.json，跨库）**：`guard_git_push.py`（force-push/no-verify/保护分支直推/`gh pr merge` 默认全拦——仓库 policy 明文声明的豁免形态除外，hook 看不到 cwd、需显式 `--repo` 判定目标库）与 `guard_fg_sleep.py`（主会话前台 `sleep ≥60s` 拒绝，指向后台 `wait_for_gate.py`）——两者 fail-open，自身出错放行不卡会话。装了 no-comments skill 时另有 `guard_push_comments.py`（普通 push 前 diff 注释扫描，阻断级 findings 拒绝，fail-open 同款，安装见其 INSTALL.md）。
 
 ### 拆账本（开工前）
 
@@ -475,7 +475,7 @@ Opus 子代理返回后：
 4. **执行修订**：根据反馈修改设计/代码
 5. **增量复审续聊同一子代理**：BLOCKER/MAJOR 修复后，用 SendMessage 续聊**同一个**审查子代理复审增量（保留其上下文），prompt 附三样——新 HEAD、增量 diff 范围（`上一轮HEAD..新HEAD`）、上一轮问题清单；要求逐条回答「已关闭 / 未关闭 / 新引入」，只对增量做完整扫描，「新引入」按同级问题处理。原代理无法恢复时才 spawn 新代理，并附完整历史清单。复审通过即闭环
 6. **有条件通过**：条件必须分两类处理——「阻止提交」类（代码/测试缺陷）修完才能提交；「阻止发布」类（环境/流程条件，如 E2E 未执行、未部署验证）允许提交，但必须在交付说明中如实写明未满足，不得写成通过
-7. **审查通过后的合入遵循仓库红线**：仓库有自动合入脚本的，先跑脚本（exit 0 即已合入）；脚本按仓库策略拒绝（如门禁基建须人工合并的例外）而操作者已明确授权本次合入时，用**脚本同款命令**（合入方式、删分支、match-head-commit 等参数保持一致）代执行，并在交付说明记录拒绝原因与授权来源；无授权则停在「审查通过，待人工合入」。不绕过脚本另造合入方式
+7. **审查通过后的合入遵循仓库红线**：`gh pr merge` 直呼默认会被 guard_git_push.py 拦截（设计如此：合入咽喉只留仓库 policy 入口或人工，见守卫段；hook 看不到 cwd、无法判定目标库，fail-closed——仓库 policy 明文声明的豁免形态，如显式 `--repo` 的 squash，除外）——不存在「脚本拒绝了就用同款命令代执行」的旁路。仓库有自动合入脚本的，先跑脚本（exit 0 即已合入）；脚本按仓库策略拒绝（如门禁基建须人工合并的例外）而操作者已明确授权本次合入时，走仓库声明的 policy 入口（裁决者是仓库 policy/脚本自身的授权规则，通常经收尾脚本 `finish_unit.py --policy-cmd` 包裹执行——它是执行器不是裁决者，统一做 merged 校验、补关 issue；policy 命令宜带 `--match-head-commit` 锚定被审 head；拒绝原因与授权来源记入交付说明）；仓库无 policy 入口时停在「审查通过，待人工合入」，请操作者在 PR 页手动合入。不绕过脚本另造合入方式
 
 #### 3.4 审查结论记录
 
