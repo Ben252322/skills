@@ -23,6 +23,11 @@ description: GitHub issue 自动分诊与批量修复批处理（user scope，�
 - **可读性前置（fail-closed 下必须先验）**：实际 Read 目标仓库的配置 `~/.claude/auto-issue/repos/<slug>.zsh` 与附录 `<slug>.md`（存在时）；被权限拒绝说明目录未进 `EXTRA_DIRS`/allow，静默跳过 = 仓库专属规则整体丢失、会话凭记忆编造规则继续跑——此时本轮直接结束并在报告说明，不得凭记忆补写规则继续跑；
 - agent 侧仍须确认：`gh auth status` 可用；仓库级外部依赖（数据库、字体、镜像源变量等）按仓库文档自检，不满足则本轮结束并说明；
 - headless 会话权限是 allowlist fail-closed：未 allow 的工具调用会直接失败。复合命令逐段校验（deny 对每段生效）：worktree 内的 git 操作用 `cd <worktree> && git ...`，**不要用 `git -C`**（单条命令只按前缀匹配，会绕过逐段 deny）；`gh api` 默认未授权，读 PR 评论用 `gh pr view <PR> --comments`。被拒时拆开重试或换等价写法，不要绕。
+- **权限友好写法（2026-12-29 沉淀，目标：前置阶段零拒绝轮次）**——同型拒绝曾单会话峰值 29 次、每轮重犯，以下为实测等价写法，首查即用：
+  - 探活/状态类命令一律**单命令**，不写 `&&`/`;` 复合——复合命令逐段 deny，实测必拒；
+  - PG 探活统一：`python3 -I -c "import socket; socket.create_connection(('127.0.0.1',5432),3)"`（exit 0 即可达）；**`nc -z` / `pg_isready` 不作首查**（requires approval，同型拒绝各会话 4–29 次）；
+  - `~/.claude/auto-issue/`、`~/.claude/orchestrator-reviews/` 的列举/读取走 Read 工具（授权内）或由 `run-batch.zsh` 在 shell 侧输出，不用 Bash `ls` 硬探（越权列举 blocked）；
+  - **止损口径：同型命令被拒一次即换写法或记录跳过，禁止同错连试 ≥3 次**。
 - 环境变量：`ISSUE_BATCH_SIZE`（默认 3）、`ISSUE_PARALLEL` 已废弃（2026-12-25 起固定串行，变量仅为旧配置兼容保留）；
 - 标签体系：`auto-fix`（绿，排队）、`needs-human`（橙红，转人工）、`lvl:L0|L1|L2`（分层排序）、`dom:<domain>`（互斥键；配置 `DOM_LABELS` 为空则不打 dom 标签，对应互斥约束失效）、`gate-infra`（紫，门禁基建单元标记——分诊预判或 PR 级机械复核命中即打，处置分流见「gate-infra 处置程序」）、`manual-merge`（打在 PR 上：放松扫描或审查发现放松型改动，请求人工合入）。标签不存在时先创建。
 
