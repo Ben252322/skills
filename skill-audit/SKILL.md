@@ -31,7 +31,7 @@ digest 是 transcript 的**有损投影**：用户话语按长度排序保 12 �
 
 1. **去重**：`gh issue list --state open --limit 200 --json number,title,body,labels` 全量对照；同一根因已 open → 不建单，finding 归入报告「已覆盖」。近 30 天 closed 里同根因**复发** → reopen 原 issue 评论复发证据，不新建。
 2. **上限**：本轮新建 ≤ `AUDIT_MAX_ISSUES`。
-3. **标签**：`skill-audit` + 分诊对齐 auto-issue 体系——机械可修（改文案/补规则/修引用/脚本小修，不动治理语义）打 `auto-fix` + `lvl:L0|L1`；涉设计取舍/治理面/新功能打 `needs-human` 并在正文末尾附「转人工理由：缺什么决策」。`dom:<skill 名>` 按涉及 skill 打（跨多个取主责者；仓库级用 `dom:仓库通用`）。标签不存在先 `gh label create`（auto-fix 绿 / needs-human 橙红 / skill-audit 蓝 / gate-infra 紫）。
+3. **标签**：`skill-audit` + 分诊对齐 auto-issue 体系——机械可修（改文案/补规则/修引用/脚本小修）打 `auto-fix` + `lvl:L0|L1`；治理面 finding（增补 auto-issue/task-orchestrator/skill-audit/no-comments 的规则或脚本行为，**非删除语义**）打 `auto-fix` + `lvl:L2`（修复批过 Opus 审查门自动处理，2026-12-29 操作者改定：治理文件不再一律 needs-human）；打 `needs-human` 的是：需新产品/设计决策、ops、跨库、deprecate、以及**删除治理语义**类（删规则/删守卫/放宽裁决）。`dom:<skill 名>` 按涉及 skill 打（跨多个取主责者；仓库级用 `dom:仓库通用`）。标签不存在先 `gh label create`（auto-fix 绿 / needs-human 橙红 / skill-audit 蓝 / gate-infra 紫）。
 4. **body 模板**（四个小节，缺一不可）：
 
    ```markdown
