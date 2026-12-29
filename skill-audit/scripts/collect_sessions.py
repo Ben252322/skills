@@ -16,7 +16,7 @@
 
 用法:
   python3 -I collect_sessions.py --since-epoch <float> --out <digest.json> \
-      [--projects-dir DIR] [--days N] [--max-total-bytes N]
+      [--projects-dir DIR] [--skills-dir DIR] [--days N] [--max-total-bytes N]
   python3 -I collect_sessions.py --self-check
 退出码 0 成功 / 2 用法或 IO 错误。窗口内无任何新会话也输出空 digest（退出 0），
 由调用方决定「空窗口是否值得跑审计会话」。
@@ -27,7 +27,7 @@ import json
 import os
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
 # 权限拒绝的识别关键词（fail-open：识别不出就归普通工具错误，只影响分类不影响计数）
 PERMISSION_KEYWORDS = (
@@ -42,11 +42,18 @@ SKILLS_DIR = os.path.expanduser("~/.claude/skills")
 
 
 def iso_to_epoch(ts):
-    """ISO 时间戳 → epoch 秒；解析失败返回 None（fail-open：该行按窗口内处理）。"""
+    """ISO 时间戳 → epoch 秒；解析失败/类型不符返回 None（fail-open：该行按窗口内处理）。
+
+    无时区 ISO 串按 UTC 解释——transcript 时间戳的事实标准；若按本地时区解释，
+    epoch 会偏移时区差（UTC+8 下偏早 8h），窗口边界处 [since, since+8h) 的行被错丢。
+    """
     try:
-        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
-    except ValueError:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except (ValueError, TypeError, AttributeError):
         return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
 
 
 def command_word(text, tag):
@@ -59,13 +66,13 @@ def command_word(text, tag):
     return inner.lstrip("/").split()[0] if inner else None
 
 
-def is_installed_skill(word):
+def is_installed_skill(word, skills_dir=SKILLS_DIR):
     """命令词是否对应已装的 user-scope skill（机械判定：目录存在）。
 
     挡住 /clear、/help 类内建命令混入 skills_invoked（调用频率是 D6 deprecate 判据，宁缺勿污）；
-    插件形态 skill（plugin:name）目录不在 SKILLS_DIR 下，不计入——斜杠命令本身仍进 slash_commands。
+    插件形态 skill（plugin:name）目录不在 skills_dir 下，不计入——斜杠命令本身仍进 slash_commands。
     """
-    return bool(word) and os.path.isdir(os.path.join(SKILLS_DIR, word))
+    return bool(word) and os.path.isdir(os.path.join(skills_dir, word))
 
 
 def extract_text(content):
@@ -82,11 +89,14 @@ def extract_text(content):
 
 
 def is_noise(text):
-    """注入类文本不算用户话语。斜杠命令包装（command-message/name）不在表内：
-    在调用侧先行归类（见 parse_session_file），放这里会让命名分支变成死代码。"""
+    """注入类文本不算用户话语。非空包装块（command-message/name）在调用侧先行归类
+    （见 parse_session_file），放这里会让命名分支变成死代码；表内仍保留这两个前缀，
+    兜住 command_word 返回 None 的空/退化包装——它们不应漏进用户话语。"""
     for prefix in (
         "<system-reminder>",
         "<command-args>",
+        "<command-message>",
+        "<command-name>",
         "<local-command",
         "Caveat:",
         "<task-notification>",
@@ -101,11 +111,22 @@ def is_noise(text):
     return False
 
 
-def parse_session_file(path, since_epoch=None):
+def in_window(old_session, line_epoch, since_epoch):
+    """窗口门控真值表（fail-open，见 parse_session_file）：只有「旧会话且行时间戳
+    可解析且早于窗口起点」才丢弃；时间戳缺失/解析失败/新会话一律按窗口内保留。"""
+    if not old_session:
+        return True
+    if line_epoch is None:
+        return True
+    return line_epoch >= since_epoch
+
+
+def parse_session_file(path, since_epoch=None, skills_dir=SKILLS_DIR):
     """单个 transcript → session digest dict。坏行跳过（transcript 尾部可能有半截行）。
 
     since_epoch 非空时按行时间戳收紧窗口：会话 start 早于窗口的旧会话只统计窗口内的行
-    （in_window=False 的行不计任何信号），元数据仍取全文件。
+    （in_window() 为 False 的行不计任何信号），元数据仍取全文件；in_window_lines 记录
+    通过门控的行数，让旧会话的「信号清零」与「空文件/读失败」可区分。
     """
     sess = {
         "file": path,
@@ -118,6 +139,7 @@ def parse_session_file(path, since_epoch=None):
         "start": None,
         "end": None,
         "user_msgs": 0,
+        "in_window_lines": 0,
         "user_texts": [],  # 真实用户话语（短消息在前，见 sort_key）
         "interrupts": 0,
         "slash_commands": [],
@@ -136,7 +158,13 @@ def parse_session_file(path, since_epoch=None):
     }
     seen_cwd = False
     old_session = False  # 会话 start 早于窗口起点；True 后逐行按时间戳过滤信号
-    last_slash_word = None  # 相邻包装块（message+name 成对出现）按同词去重，只记一次
+    # 相邻包装块状态（kind ∈ None/'message'/'name'）：成对去重只针对 message→name 相邻
+    # 同词——若包装对跨 user 行出现（每行一个标签块），这是同一命令的包装对；当前真实
+    # 数据未观测到该布局（包装块多为单块内含双标签），此分支是潜在布局的护栏。
+    # 其余同词相邻（name→name / message→message / name→message）一律按独立调用分别
+    # 计数：只按词去重会漏计连续同名命令；多计方向安全，宁多勿漏。
+    last_slash_kind = None
+    last_slash_word = None
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             try:
@@ -155,9 +183,12 @@ def parse_session_file(path, since_epoch=None):
                                    and since_epoch is not None
                                    and line_epoch < since_epoch)
                 sess["end"] = ts
-            in_window = not (old_session
-                             and line_epoch is not None
-                             and line_epoch < since_epoch)
+            keep = in_window(old_session, line_epoch, since_epoch)
+            if keep:
+                sess["in_window_lines"] += 1
+            else:
+                continue
+
             if sess["session_id"] is None and d.get("sessionId"):
                 sess["session_id"] = d["sessionId"]
             if not seen_cwd and d.get("cwd"):
@@ -167,9 +198,6 @@ def parse_session_file(path, since_epoch=None):
                 sess["git_branch"] = d["gitBranch"]
             if t == "ai-title" and d.get("title"):
                 sess["title"] = d["title"]
-
-            if not in_window:
-                continue
 
             if d.get("isSidechain"):
                 sess["sidechain_lines"] += 1
@@ -219,18 +247,26 @@ def parse_session_file(path, since_epoch=None):
                     # 斜杠命令包装先于 is_noise 归类（放 is_noise 表内会让这里不可达）：
                     # command-message / command-name → slash_commands；已装 skill 计入
                     # skills_invoked（slash 触发的调用此前被系统性低估）
+                    kind = None
                     word = None
                     if text.startswith("<command-message>"):
+                        kind = "message"
                         word = command_word(text, "command-message")
                     elif text.startswith("<command-name>"):
+                        kind = "name"
                         word = command_word(text, "command-name")
-                    if word is not None:
-                        if word != last_slash_word:
+                    if kind is not None and word is not None:
+                        # 成对去重仅限 message→name 相邻同词（同一命令的包装对）；
+                        # 其余同词相邻（name→name 等）都是两次独立调用，分别计数
+                        if not (last_slash_kind == "message" and kind == "name"
+                                and word == last_slash_word):
                             sess["slash_commands"].append(word)
-                            if is_installed_skill(word):
+                            if is_installed_skill(word, skills_dir):
                                 sess["skills_invoked"].append(word)
-                        last_slash_word = word
+                        last_slash_kind, last_slash_word = kind, word
                         continue
+                    # 非包装文本：成对状态作废
+                    last_slash_kind = None
                     last_slash_word = None
                     if is_noise(text):
                         continue
@@ -272,7 +308,7 @@ def parse_session_file(path, since_epoch=None):
     return sess
 
 
-def collect(projects_dir, since_epoch):
+def collect(projects_dir, since_epoch, skills_dir=SKILLS_DIR):
     sessions = []
     scanned_files = 0
     for proj in sorted(os.listdir(projects_dir)):
@@ -290,7 +326,7 @@ def collect(projects_dir, since_epoch):
                 continue
             scanned_files += 1
             try:
-                sessions.append(parse_session_file(path, since_epoch))
+                sessions.append(parse_session_file(path, since_epoch, skills_dir))
             except OSError as e:
                 print(f"warn: skip unreadable {path}: {e}", file=sys.stderr)
     sessions.sort(key=lambda s: s["mtime"], reverse=True)
@@ -332,9 +368,148 @@ def trim_to_budget(projects, budget):
     return dropped
 
 
+def _self_check():
+    """机械自检：用合成 transcript 钉死窗口门控真值表与包装块归类边界（不依赖真实数据）。
+
+    任一断言失败抛 AssertionError（退出码非 0），验证方按失败处理。
+    """
+    import tempfile
+
+    # --- iso_to_epoch：Z 串 / 垃圾串 / 非字符串（M2a）/ 无时区按 UTC（M2b）
+    assert iso_to_epoch("1970-01-01T00:08:20Z") == 500.0
+    assert iso_to_epoch("not-a-date") is None
+    assert iso_to_epoch(123) is None
+    assert iso_to_epoch(None) is None
+    # 硬编码期望值（= 2026-12-29T00:00:00Z 的 epoch）：不依赖主机时区——UTC 主机上
+    # 「按本地时区解释」的旧 bug 也能通过等值断言，等值比较在该环境下是同义反复
+    assert iso_to_epoch("2026-12-29T00:00:00") == 1798502400.0
+    assert iso_to_epoch("2026-12-29T00:00:00+00:00") == 1798502400.0
+
+    # --- command_word：带斜杠取词 / 空内容 / 无闭合标签
+    assert command_word("<command-message>/clear args</command-message>",
+                        "command-message") == "clear"
+    assert command_word("<command-name>task-orchestrator</command-name>",
+                        "command-name") == "task-orchestrator"
+    assert command_word("<command-name></command-name>", "command-name") is None
+    assert command_word("<command-name>abc", "command-name") is None
+
+    def _user_line(text, ts=None):
+        d = {"type": "user", "message": {"content": text}}
+        if ts is not None:
+            d["timestamp"] = ts
+        return json.dumps(d, ensure_ascii=False)
+
+    T_START_OLD = "1970-01-01T00:08:20Z"   # epoch 500（早于窗口）
+    T_BEFORE = "1970-01-01T00:15:00Z"      # epoch 900（早于窗口）
+    T_AFTER = "1970-01-01T00:18:20Z"       # epoch 1100（窗口内）
+    SINCE = 1000.0
+
+    with tempfile.TemporaryDirectory() as td:
+        # --- is_installed_skill：机械判定走参数化目录（N1）
+        skills_dir = os.path.join(td, "skills")
+        os.makedirs(os.path.join(skills_dir, "task-orchestrator"))
+        assert is_installed_skill("task-orchestrator", skills_dir)
+        assert not is_installed_skill("clear", skills_dir)
+        assert not is_installed_skill("", skills_dir)
+
+        def _write(name, lines):
+            path = os.path.join(td, name)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+            return path
+
+        # --- 窗口门控真值表（旧会话：start 早于窗口）
+        old_path = _write("old.jsonl", [
+            _user_line("start-line", T_START_OLD),
+            _user_line("before-window", T_BEFORE),
+            _user_line("kept-after-window", T_AFTER),
+            _user_line("failopen-badts", "garbage-ts"),   # 解析失败 → 保留
+            _user_line("failopen-nots"),                  # 时间戳缺失 → 保留
+        ])
+        sess = parse_session_file(old_path, SINCE, skills_dir)
+        assert sess["user_msgs"] == 3
+        texts = "\n".join(sess["user_texts"])
+        assert "before-window" not in texts
+        assert "kept-after-window" in texts
+        assert sess["in_window_lines"] == 3  # N5：门控行数让「信号清零」可辨识
+
+        # --- 真值表（新会话：start 晚于窗口，旧时间戳行也保留）
+        new_path = _write("new.jsonl", [
+            _user_line("new-start", T_AFTER),
+            _user_line("pre-window-line", T_START_OLD),
+        ])
+        sess = parse_session_file(new_path, SINCE, skills_dir)
+        assert sess["user_msgs"] == 2
+        assert sess["in_window_lines"] == 2
+
+        # --- 无窗口参数：全保留
+        sess = parse_session_file(old_path)
+        assert sess["user_msgs"] == 5
+        assert sess["in_window_lines"] == 5
+
+        # --- M3：name→name 同词相邻 = 两次独立调用，不得去重漏计
+        dup_path = _write("dup.jsonl", [
+            _user_line("<command-name>clear</command-name>", T_AFTER),
+            _user_line("<command-name>clear</command-name>", T_AFTER),
+        ])
+        sess = parse_session_file(dup_path, SINCE, skills_dir)
+        assert sess["slash_commands"] == ["clear", "clear"]
+        assert sess["skills_invoked"] == []
+
+        # --- M3：message→name 相邻同词 = 同一命令的包装对，只计一次
+        pair_path = _write("pair.jsonl", [
+            _user_line("<command-message>/clear</command-message>", T_AFTER),
+            _user_line("<command-name>clear</command-name>", T_AFTER),
+        ])
+        sess = parse_session_file(pair_path, SINCE, skills_dir)
+        assert sess["slash_commands"] == ["clear"]
+
+        # --- M3 不对称性钉死：name→message 相邻同词不去重。当前真实布局多为
+        # name-first 单块自含双标签（相邻块=两次独立调用），跨行布局若出现大概率
+        # 沿用 name-first；此时 name→message 去重会把两个独立调用误并——多计方向
+        # 安全，宁多勿漏，故仅 message→name 方向去重
+        asym_path = _write("asym.jsonl", [
+            _user_line("<command-name>clear</command-name>", T_AFTER),
+            _user_line("<command-message>/clear</command-message>", T_AFTER),
+        ])
+        sess = parse_session_file(asym_path, SINCE, skills_dir)
+        assert sess["slash_commands"] == ["clear", "clear"]
+
+        # --- M3：包装对间插入普通文本 → 成对状态作废，后续同词重新计数
+        broken_path = _write("broken.jsonl", [
+            _user_line("<command-message>/clear</command-message>", T_AFTER),
+            _user_line("plain text between", T_AFTER),
+            _user_line("<command-name>clear</command-name>", T_AFTER),
+        ])
+        sess = parse_session_file(broken_path, SINCE, skills_dir)
+        assert sess["slash_commands"] == ["clear", "clear"]
+        assert sess["user_msgs"] == 1
+
+        # --- N1 通路：已装 skill 目录存在时 skills_invoked 计入
+        inv_path = _write("invoked.jsonl", [
+            _user_line("<command-name>task-orchestrator</command-name>", T_AFTER),
+        ])
+        sess = parse_session_file(inv_path, SINCE, skills_dir)
+        assert sess["skills_invoked"] == ["task-orchestrator"]
+        assert is_installed_skill("task-orchestrator", skills_dir)
+
+        # --- N2：空/退化包装不计入用户话语，也不计 slash
+        empty_path = _write("empty.jsonl", [
+            _user_line("<command-message></command-message>", T_AFTER),
+            _user_line("<command-name></command-name>", T_AFTER),
+        ])
+        sess = parse_session_file(empty_path, SINCE, skills_dir)
+        assert sess["user_msgs"] == 0
+        assert sess["slash_commands"] == []
+
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(add_help=True)
     ap.add_argument("--projects-dir", default=os.path.expanduser("~/.claude/projects"))
+    ap.add_argument("--skills-dir", default=SKILLS_DIR,
+                    help="已装 skill 目录（机械判定 skills_invoked 用）")
     ap.add_argument("--since-epoch", type=float, help="窗口起点（epoch 秒）")
     ap.add_argument("--days", type=float, default=7.0,
                     help="无 --since-epoch 时回看天数（默认 7）")
@@ -344,7 +519,9 @@ def main():
     args = ap.parse_args()
 
     if args.self_check:
-        print("ok: imports and argparse fine")
+        _self_check()
+        print("ok: imports, argparse, iso_to_epoch, command_word, "
+              "in_window truth table, slash dedup")
         return 0
 
     if not os.path.isdir(args.projects_dir):
@@ -353,7 +530,7 @@ def main():
     since = args.since_epoch if args.since_epoch is not None \
         else time.time() - args.days * 86400
 
-    projects, scanned = collect(args.projects_dir, since)
+    projects, scanned = collect(args.projects_dir, since, args.skills_dir)
     dropped = trim_to_budget(projects, args.max_total_bytes)
     digest = {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
