@@ -29,7 +29,7 @@ description: GitHub issue 自动分诊与批量修复批处理（user scope，�
   - `~/.claude/auto-issue/repos/` 下已知文件名（`<slug>.zsh` / `<slug>.md`）的读取走 Read 工具（需 `EXTRA_DIRS` 含该目录；被拒按可读性前置处理，本轮结束）；orchestrator-reviews 的最新交接报告优先读 wrapper 落的固定名副本 `<WORKSPACES>/latest-issue-batch.md`（已知路径，`--add-dir` 内 Read 可达，无需列举），副本不存在或 Read 被拒再回退 `ls -t` 列举，列举被拒即跳过交接阅读并在报告注明；
   - **重试上限：同型命令同型拒绝最多试 1 次，第二次起即换写法或跳过；跳过仅限非必验项**——可读性前置与 `gh auth` / 仓库级外部依赖等必验项无等价写法时按不满足处理，本轮结束并在报告说明。
 - 环境变量：`ISSUE_BATCH_SIZE`（默认 3）、`ISSUE_PARALLEL` 已废弃（2026-12-25 起固定串行，变量仅为旧配置兼容保留）；
-- 标签体系：`auto-fix`（绿，排队）、`needs-human`（橙红，转人工）、`lvl:L0|L1|L2`（分层排序）、`dom:<domain>`（互斥键；配置 `DOM_LABELS` 为空则不打 dom 标签，对应互斥约束失效）、`gate-infra`（紫，门禁基建单元标记——分诊预判或 PR 级机械复核命中即打，处置分流见「gate-infra 处置程序」）、`manual-merge`（打在 PR 上：放松扫描或审查发现放松型改动，请求人工合入）。标签不存在时先创建。
+- 标签体系：`auto-fix`（绿，排队）、`needs-human`（橙红，转人工）、`lvl:L0|L1|L2`（分层排序）、`dom:<domain>`（互斥键；配置 `DOM_LABELS` 为空则不打 dom 标签，对应互斥约束失效）、`gate-infra`（紫，门禁基建单元标记——分诊预判或 PR 级机械复核命中即打，处置分流见「gate-infra 处置程序」）、`manual-merge`（打在 PR 上：放松扫描或审查发现放松型改动，请求人工合入）。标签不存在时创建用幂等单命令 `gh label create <名> --force --color <色> --description <述>`（`--force` 对已存在标签仅更新颜色/描述，无破坏、无竞态——不要「先判断不存在再创建」二段式，目标仓标签集稳定后每轮必撞 already exists 机械失败，2026-12-30 批次实测）。
 
 ## 阶段 1：分诊
 
