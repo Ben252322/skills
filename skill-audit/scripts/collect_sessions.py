@@ -94,6 +94,10 @@ def is_noise(text):
     ):
         if text.startswith(prefix):
             return True
+    # SKILL.md 正文标题注入（「# <skill 名>… Skill」）窄匹配：只认首行形态，避免误伤手写 markdown 标题
+    first_line = text.split("\n", 1)[0]
+    if first_line.startswith("# ") and first_line.endswith(" Skill"):
+        return True
     return False
 
 
