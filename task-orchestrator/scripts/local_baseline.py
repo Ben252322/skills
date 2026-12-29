@@ -55,7 +55,12 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
             return 1
         rc3, base_sha = run(["git", "-C", repo, "rev-parse", args.base])
-        if rc3 == 0 and head.strip() != base_sha.strip():
+        if rc3 != 0:
+            # 与 HEAD 解析失败同口径：基线未知时静默复用会重复假绿失败模式
+            print(f"FAIL cannot resolve --base {args.base!r} (rev-parse rc={rc3}); remove {out} and retry",
+                  file=sys.stderr)
+            return 1
+        if head.strip() != base_sha.strip():
             run(["git", "-C", repo, "worktree", "remove", "--force", out])
             rc, out_txt = run(["git", "-C", repo, "worktree", "add", "--detach", out, args.base])
             if rc != 0:
