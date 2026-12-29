@@ -63,3 +63,6 @@ cp docs-hygiene/scripts/check-docs-links.js <项目>/scripts/
 - `auto-issue`：提炼自 fufu-wms 仓库 2026-12 的 issue 自动分诊与无人值守批量修复实践
   （分诊打标、gate-infra 机械防线、串行修复单元、止损与批次报告），骨架已通用化，
   与特定业务仓库解耦。
+- `task-orchestrator` 的设计纪律（第 2.4 步：红旗清单、双稿、唯一安全事实、设计文档模板）借鉴
+  [pstack](https://github.com/PickleBoxer/pstack)（poteto / Lauren Tan，MIT）的 architect /
+  blast-radius / rationale-template 机制，按本框架语境裁剪本地化（2026-12-29）。
