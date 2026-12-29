@@ -47,7 +47,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$REPO_DIR" ] || { echo "--repo-dir required" >&2; exit 5; }
-REPO_DIR=$(cd "$REPO_DIR" && pwd) || { echo "--repo-dir not reachable: $REPO_DIR" >&2; exit 5; }
+# 先解析到临时变量再赋回，失败分支里 REPO_DIR 仍持原始输入（报错不丢原值）
+REPO_DIR_ABS=$(cd "$REPO_DIR" && pwd) || { echo "--repo-dir not reachable: $REPO_DIR" >&2; exit 5; }
+REPO_DIR="$REPO_DIR_ABS"
 BACKEND_DIR=$(cd "${BACKEND_DIR:-$REPO_DIR}" && pwd) || { echo "--backend-dir not reachable" >&2; exit 5; }
 FRONTEND_DIR=$(cd "${FRONTEND_DIR:-$REPO_DIR}" && pwd) || { echo "--frontend-dir not reachable" >&2; exit 5; }
 TEST_DIR=$(cd "${TEST_DIR:-$REPO_DIR}" && pwd) || { echo "--test-dir not reachable" >&2; exit 5; }
