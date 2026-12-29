@@ -150,10 +150,15 @@ move_reports() {
 # headless 部分复合形式下 requires approval，PR #17 审查 MAJOR-1 的真等价路径）。
 publish_latest_report() {
   local latest
+  # om=mtime 降序（最新在前），[1] 取最新；Om 才是升序（最旧）——方向与直觉相反
   latest=("$REPORT_DIR"/*issue-batch*.md(Nom[1]))
   if [[ -n "${latest[1]:-}" ]]; then
-    cp "$latest[1]" "$WORKSPACES/latest-issue-batch.md" \
-      && echo "[run-batch] latest report copied: ${latest[1]:t} -> $WORKSPACES/latest-issue-batch.md"
+    # 原子写：cp 失败时清掉旧副本，让「副本不存在 → 会话回退 ls -t」保持可信，
+    # 不留下被会话当最新交接消费的过期副本
+    cp "$latest[1]" "$WORKSPACES/latest-issue-batch.md.tmp" \
+      && mv -f "$WORKSPACES/latest-issue-batch.md.tmp" "$WORKSPACES/latest-issue-batch.md" \
+      && echo "[run-batch] latest report copied: ${latest[1]:t} -> $WORKSPACES/latest-issue-batch.md" \
+      || { rm -f "$WORKSPACES/latest-issue-batch.md" "$WORKSPACES/latest-issue-batch.md.tmp"; echo "[run-batch] latest copy failed, stale copy removed" }
   else
     echo "[run-batch] no issue-batch report in REPORT_DIR, skip latest copy"
   fi
