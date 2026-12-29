@@ -29,6 +29,8 @@ skills 源码仓库维护，安装位置 `~/.claude/skills/auto-issue/`；改动
    `.claude/settings.local.json`，allow 覆盖批处理所需的 git/gh/构建命令，deny 拦截 force-push、
    `gh pr merge`、`--no-verify`、直接 push 默认分支等红线拼写。allow 刻意不含 `git -C` 与 `gh api`
    （逼逐段校验拼写；可参照本机既有实例仓库的规则抄）。
+   allow 还需含 `python3 -I -c`（前置探活，或等价宽条目）——缺则 SKILL.md 前置检查的探活首查即拒，
+   必验项按不满足处理整轮不跑。
 2. **配置/附录可读性（前置，硬要求）**：headless 会话读不到 `~/.claude/auto-issue/repos/` 下的文件时会
    **静默跳过**（有真实事故证据）——配置里必须设 `EXTRA_DIRS` 把 `~/.claude/auto-issue/repos`（与报告目录）
    放进 `--add-dir`，或在仓库 allowlist 加对应 Read 规则；SKILL.md 前置检查会先验这一点，验不过本轮不跑。
