@@ -127,8 +127,10 @@ CHECKS="$WORKSPACES/skills-check.json"
 
   # 部署自愈：安装副本落后 repo（repo-first，install 仅为部署产物）会让当轮审计拿旧代码跑
   # （2026-12-30 实证：旧抽取器把窗口外陈旧会话计进统计）。仅同步 skill-audit/ 目录；
-  # only_in_install 非空 = 安装位被绕过 repo-first 改过，机器不得反向覆盖——跳过同步
-  # 照常审计，drift 留给审计会话按需转人工。
+  # only_in_install 任一非空（含与 changed 并存）= 安装位有 repo 没有的文件，机器不得
+  # 反向覆盖——整体跳过同步照常审计，drift 留给审计会话按需转人工。
+  # 自愈正确性依赖安装位 check_skills.py 的 drift schema 稳定：schema 变更未同步时
+  # 探针 .get() 链安全落 rc0，自愈静默失效（改 drift schema 前先想这层）。
   HEAL_RC=0
   python3 -I -c '
 import json, sys
@@ -136,21 +138,29 @@ d = json.load(open(sys.argv[1]))
 drift = ((d.get("skills") or {}).get("skill-audit") or {}).get("drift")
 if not drift:
     sys.exit(0)
-if drift.get("only_in_install"):
+install_only = drift.get("only_in_install") or []
+if install_only:
+    print("only_in_install:", ",".join(install_only), file=sys.stderr)
     sys.exit(4)
 sys.exit(3)
-' "$CHECKS" >/dev/null 2>&1 || HEAL_RC=$?
-  if [[ "$HEAL_RC" == 3 ]]; then
+' "$CHECKS" || HEAL_RC=$?
+  if [[ "$HEAL_RC" -eq 3 ]]; then
     echo "skill-audit install drift behind repo; self-heal sync $REPO_PATH/skill-audit/ -> $SKILL_DIR/"
-    rsync -a --delete "$REPO_PATH/skill-audit/" "$SKILL_DIR/" \
-      || { echo "self-heal rsync failed"; exit 1 }
-    python3 -I "$SKILL_DIR/scripts/check_skills.py" \
-      --repo "$REPO_PATH" --out "$CHECKS" \
-      || { echo "check_skills (post-heal) failed"; exit 1 }
-  elif [[ "$HEAL_RC" == 4 ]]; then
-    echo "skill-audit install has repo-absent files; NOT syncing (avoid reverse-cover), continuing on installed copy"
+    if [[ "$DRY_RUN" == 1 ]]; then
+      echo "dry-run: would rsync -a --delete + re-run check_skills; skipped (dry-run only verifies prechecks)"
+    else
+      rsync -a --delete "$REPO_PATH/skill-audit/" "$SKILL_DIR/" \
+        || { echo "self-heal rsync failed"; exit 1 }
+      python3 -I "$SKILL_DIR/scripts/check_skills.py" \
+        --repo "$REPO_PATH" --out "$CHECKS" \
+        || { echo "check_skills (post-heal) failed"; exit 1 }
+    fi
+  elif [[ "$HEAL_RC" -eq 4 ]]; then
+    echo "skill-audit install has repo-absent files (list above); NOT syncing (avoid reverse-cover), continuing on installed copy"
   elif [[ "$HEAL_RC" != 0 ]]; then
-    echo "self-heal probe failed rc=$HEAL_RC; continuing without heal"
+    # 探针失败（CHECKS 缺失/损坏）≠ 已知需部署而失败：状态未知回退到 PR 前行为
+    # （不部署继续）；rsync/post-heal 是已知需部署而失败，才 fail-closed 停机。
+    echo "self-heal probe failed rc=$HEAL_RC (stderr above); continuing without heal"
   fi
 
   python3 -I "$SKILL_DIR/scripts/collect_sessions.py" \

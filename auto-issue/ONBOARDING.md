@@ -90,9 +90,10 @@ python3 -I ~/.claude/skills/skill-audit/scripts/check_skills.py --repo <仓库�
 
 - auto-issue 批处理由附录 `finish_unit.py --post-merge-cmd` 自动执行（见各仓库 `<slug>.md`「门禁与合入」节）；
 - skill-audit 自身的遗漏由 `run-audit.zsh` 部署自愈兜底：定时轮次在 collect 前检测 skill-audit
-  安装副本 drift，repo 侧新（`changed`/`only_in_repo`）即自动同步后重跑检查；安装位多出 repo 没有
-  的文件（`only_in_install`）视为绕过 repo-first 的人为改动，机器不反向覆盖——照常审计，drift
-  留给审计会话按需转人工。
+  安装副本 drift，repo 侧新（`changed`/`only_in_repo`）即自动同步后重跑检查；安装位存在 repo 没有
+  的文件（`only_in_install` 任一非空，**含与 `changed` 并存**）视为绕过 repo-first 的人为改动，
+  机器不反向覆盖——**整体**跳过同步（不是部分同步）照常审计，drift 留给审计会话按需转人工；
+  `--dry-run` 只验前置，不含真实自愈。
 
 ## 手动操作
 
