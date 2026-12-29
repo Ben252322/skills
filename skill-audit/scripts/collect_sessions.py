@@ -159,8 +159,10 @@ def parse_session_file(path, since_epoch=None, skills_dir=SKILLS_DIR):
     seen_cwd = False
     old_session = False  # 会话 start 早于窗口起点；True 后逐行按时间戳过滤信号
     # 相邻包装块状态（kind ∈ None/'message'/'name'）：成对去重只针对 message→name 相邻
-    # 同词（同一命令的包装对跨两个 user 行）；name→name / message→message 同词是两次
-    # 独立调用，必须分别计数——只按词去重会把连续同名内建命令漏计第二次。
+    # 同词——若包装对跨 user 行出现（每行一个标签块），这是同一命令的包装对；当前真实
+    # 数据未观测到该布局（包装块多为单块内含双标签），此分支是潜在布局的护栏。
+    # 其余同词相邻（name→name / message→message / name→message）一律按独立调用分别
+    # 计数：只按词去重会漏计连续同名命令；多计方向安全，宁多勿漏。
     last_slash_kind = None
     last_slash_word = None
     with open(path, encoding="utf-8", errors="replace") as f:
@@ -186,6 +188,7 @@ def parse_session_file(path, since_epoch=None, skills_dir=SKILLS_DIR):
                 sess["in_window_lines"] += 1
             else:
                 continue
+
             if sess["session_id"] is None and d.get("sessionId"):
                 sess["session_id"] = d["sessionId"]
             if not seen_cwd and d.get("cwd"):
@@ -195,9 +198,6 @@ def parse_session_file(path, since_epoch=None, skills_dir=SKILLS_DIR):
                 sess["git_branch"] = d["gitBranch"]
             if t == "ai-title" and d.get("title"):
                 sess["title"] = d["title"]
-
-            if not in_window:
-                continue
 
             if d.get("isSidechain"):
                 sess["sidechain_lines"] += 1
@@ -380,8 +380,10 @@ def _self_check():
     assert iso_to_epoch("not-a-date") is None
     assert iso_to_epoch(123) is None
     assert iso_to_epoch(None) is None
-    assert iso_to_epoch("2026-12-29T00:00:00") == \
-        iso_to_epoch("2026-12-29T00:00:00+00:00")
+    # 硬编码期望值（= 2026-12-29T00:00:00Z 的 epoch）：不依赖主机时区——UTC 主机上
+    # 「按本地时区解释」的旧 bug 也能通过等值断言，等值比较在该环境下是同义反复
+    assert iso_to_epoch("2026-12-29T00:00:00") == 1798502400.0
+    assert iso_to_epoch("2026-12-29T00:00:00+00:00") == 1798502400.0
 
     # --- command_word：带斜杠取词 / 空内容 / 无闭合标签
     assert command_word("<command-message>/clear args</command-message>",
@@ -461,6 +463,17 @@ def _self_check():
         ])
         sess = parse_session_file(pair_path, SINCE, skills_dir)
         assert sess["slash_commands"] == ["clear"]
+
+        # --- M3 不对称性钉死：name→message 相邻同词不去重。当前真实布局多为
+        # name-first 单块自含双标签（相邻块=两次独立调用），跨行布局若出现大概率
+        # 沿用 name-first；此时 name→message 去重会把两个独立调用误并——多计方向
+        # 安全，宁多勿漏，故仅 message→name 方向去重
+        asym_path = _write("asym.jsonl", [
+            _user_line("<command-name>clear</command-name>", T_AFTER),
+            _user_line("<command-message>/clear</command-message>", T_AFTER),
+        ])
+        sess = parse_session_file(asym_path, SINCE, skills_dir)
+        assert sess["slash_commands"] == ["clear", "clear"]
 
         # --- M3：包装对间插入普通文本 → 成对状态作废，后续同词重新计数
         broken_path = _write("broken.jsonl", [
