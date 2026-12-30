@@ -17,8 +17,10 @@ skills 源码仓库维护，安装位置 `~/.claude/skills/auto-issue/`；改动
   `GATE_INFRA_PATHS`（分诊级文本提示：预打 gate-infra 标签，外延/裁决由 PR 级机械复核分流，见 SKILL.md「gate-infra 处置程序」）、
   `PATH_CLASSIFIER`（PR 级分级脚本说明）、`CLAUDE_LAUNCHER`（默认空=直接 claude；设为可执行脚本则经它启动 claude）、
   `MERGE_POLICY`（`auto-policy` = CI 绿后按仓库 policy 自动合入；`pr-only` = 停在 PR 等人工，**缺省按 pr-only 处理**）。
-- `~/.claude/auto-issue/repos/<slug>.json` — `scan-gate-diff.py --tier` 的门禁路径清单（绝对/semi/extension 三类 +
-  non-gate 兜底）。仓库附录 `<slug>.md` 中的清单文字是它的镜像；不变量：四类并集 = 仓库 policy isGateInfra 全集。
+- `~/.claude/auto-issue/repos/<slug>.json` — `scan-gate-diff.py --tier` 的门禁路径清单（priority_absolute /
+  absolute_reviewable / semi / extension / dotdir_absolute 五类 + non-gate 兜底；`absolute_reviewable`
+  未声明的仓库其裁决面按 `absolute` 止损）。仓库附录 `<slug>.md` 中的清单文字是它的镜像；
+  不变量：五类并集 = 仓库 policy isGateInfra 全集。
 - `~/.claude/auto-issue/repos/<slug>.md` — 仓库流水线附录（可选但推荐）：PR body 机械要求、合入细节、
   子模块规则、仓库级前置依赖。headless 会话按 SKILL.md 指引必读。
 - `~/.claude/auto-issue/run/<slug>/` — 每仓库运行时目录（锁、日志、launchd 输出）。
