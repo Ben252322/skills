@@ -120,12 +120,52 @@ CHECKS="$WORKSPACES/skills-check.json"
 {
   echo "== skill audit start $STAMP repo=$REPO_PATH (model=$MODEL launcher=${CLAUDE_LAUNCHER:-none} since=$(date -r $SINCE_EPOCH +%Y-%m-%dT%H:%M:%S)) =="
 
-  python3 -I "$SKILL_DIR/scripts/collect_sessions.py" \
-    --since-epoch "$SINCE_EPOCH" --out "$DIGEST" --max-total-bytes "$MAX_DIGEST_BYTES" \
-    || { echo "collect_sessions failed"; exit 1 }
+  # 先检查后收集：部署自愈必须在 collect 消费（可能是旧的）抽取器之前完成
   python3 -I "$SKILL_DIR/scripts/check_skills.py" \
     --repo "$REPO_PATH" --out "$CHECKS" \
     || { echo "check_skills failed"; exit 1 }
+
+  # 部署自愈：安装副本落后 repo（repo-first，install 仅为部署产物）会让当轮审计拿旧代码跑
+  # （2026-12-30 实证：旧抽取器把窗口外陈旧会话计进统计）。仅同步 skill-audit/ 目录；
+  # only_in_install 任一非空（含与 changed 并存）= 安装位有 repo 没有的文件，机器不得
+  # 反向覆盖——整体跳过同步照常审计，drift 留给审计会话按需转人工。
+  # 自愈正确性依赖安装位 check_skills.py 的 drift schema 稳定：schema 变更未同步时
+  # 探针 .get() 链安全落 rc0，自愈静默失效（改 drift schema 前先想这层）。
+  HEAL_RC=0
+  python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+drift = ((d.get("skills") or {}).get("skill-audit") or {}).get("drift")
+if not drift:
+    sys.exit(0)
+install_only = drift.get("only_in_install") or []
+if install_only:
+    print("only_in_install:", ",".join(install_only), file=sys.stderr)
+    sys.exit(4)
+sys.exit(3)
+' "$CHECKS" || HEAL_RC=$?
+  if [[ "$HEAL_RC" -eq 3 ]]; then
+    echo "skill-audit install drift behind repo; self-heal sync $REPO_PATH/skill-audit/ -> $SKILL_DIR/"
+    if [[ "$DRY_RUN" == 1 ]]; then
+      echo "dry-run: would rsync -a --delete + re-run check_skills; skipped (dry-run only verifies prechecks)"
+    else
+      rsync -a --delete "$REPO_PATH/skill-audit/" "$SKILL_DIR/" \
+        || { echo "self-heal rsync failed"; exit 1 }
+      python3 -I "$SKILL_DIR/scripts/check_skills.py" \
+        --repo "$REPO_PATH" --out "$CHECKS" \
+        || { echo "check_skills (post-heal) failed"; exit 1 }
+    fi
+  elif [[ "$HEAL_RC" -eq 4 ]]; then
+    echo "skill-audit install has repo-absent files (list above); NOT syncing (avoid reverse-cover), continuing on installed copy"
+  elif [[ "$HEAL_RC" != 0 ]]; then
+    # 探针失败（CHECKS 缺失/损坏）≠ 已知需部署而失败：状态未知回退到 PR 前行为
+    # （不部署继续）；rsync/post-heal 是已知需部署而失败，才 fail-closed 停机。
+    echo "self-heal probe failed rc=$HEAL_RC (stderr above); continuing without heal"
+  fi
+
+  python3 -I "$SKILL_DIR/scripts/collect_sessions.py" \
+    --since-epoch "$SINCE_EPOCH" --out "$DIGEST" --max-total-bytes "$MAX_DIGEST_BYTES" \
+    || { echo "collect_sessions failed"; exit 1 }
 
   WINDOW_DAYS=$(( ( $(date +%s) - SINCE_EPOCH + 86399 ) / 86400 ))
   PROMPT="读取 $HOME/.claude/skills/skill-audit/SKILL.md，严格按其执行一轮完整审计（仓库 $REPO_PATH；会话 digest=$DIGEST，仓库机械检查=$CHECKS，窗口约 ${WINDOW_DAYS} 天：$(date -r $SINCE_EPOCH +%Y-%m-%d) 至今；本轮新建 issue 上限 $AUDIT_MAX_ISSUES；报告落 $WORKSPACES/${RUN_DATE}-skill-audit.md）。"
