@@ -80,6 +80,10 @@ skills 源码仓库维护，安装位置 `~/.claude/skills/auto-issue/`；改动
    （如套餐高峰）用数组逐 dict 枚举（dict 可带 `Weekday`，0/7=周日…6=周六）；
    本机实例见 `~/Library/LaunchAgents/com.auto-issue.*.plist`。
 
+   每小时槽 + 空轮短路是组合动机（2026-12-30 起）：高频槽保证「issue 创建 → 打标」的
+   可见延迟上界为一个调度周期，wrapper 的空轮探测让无可处理 issue 的轮次不起 LLM
+   （日志 `empty-round` 行，见 SKILL.md 前置检查节）——高频调度的成本由短路兜住。
+
 ## 合入后同步（repo-first 收尾）
 
 治理改动 squash 合入默认分支后，安装位不会自动更新——遗漏同步 = 定时链路持续消费旧代码

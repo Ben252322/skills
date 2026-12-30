@@ -20,6 +20,7 @@ description: GitHub issue 自动分诊与批量修复批处理（user scope，�
 ## 前置检查（不满足则本轮直接结束，在报告/日志里说明）
 
 - wrapper（`run-batch.zsh`）已机械校验：`REQUIRED_BINS` 二进制在 PATH（launchd 下由 wrapper 注入 homebrew/maven 等）、PID 互斥锁（锁按 slug 隔离）；**主 checkout 状态无关**（2026-12-27 起不再校验 branch/clean）：worktree 一律基于 `origin/<DEFAULT_BRANCH>`，批次不在主树做任何写操作，其他会话占用主树不阻塞轮次；
+- **空轮短路（wrapper 级，2026-12-30 起）**：全部前置检查后、launcher 调用前，wrapper 探测 open issue 可处理性（带 `auto-fix` 或未分诊 = actionable；needs-human 池不算——转人工等待中），actionable=0 打 `empty-round` 日志行后 exit 0 不起 LLM、不写报告、不动 latest-issue-batch.md（该轮恢复检查/孤儿 worktree 清理随之跳过，残留等下一个非空轮；探测 fail-open，gh 失败照常起轮次）。headless 会话视角：被短路的轮次根本不会唤起会话，日志有 empty-round 标记；
 - **可读性前置（fail-closed 下必须先验）**：实际 Read 目标仓库的配置 `~/.claude/auto-issue/repos/<slug>.zsh` 与附录 `<slug>.md`（存在时）；被权限拒绝说明目录未进 `EXTRA_DIRS`/allow，静默跳过 = 仓库专属规则整体丢失、会话凭记忆编造规则继续跑——此时本轮直接结束并在报告说明，不得凭记忆补写规则继续跑；
 - agent 侧仍须确认：`gh auth status` 可用；仓库级外部依赖（数据库、字体、镜像源变量等）按仓库文档自检，不满足则本轮结束并说明；
 - headless 会话权限是 allowlist fail-closed：未 allow 的工具调用会直接失败。复合命令逐段校验（deny 对每段生效）：worktree 内的 git 操作**每组操作前单独 `cd <worktree>`（复合 `cd <worktree> && git add && git commit` 类会被 harness 以「changes directory before running a version-control command」机械拒绝，2026-12-29 批次实测）**，且首条 git 前用 `git rev-parse --show-toplevel` 核对确在预期 worktree——cwd 持久性因会话形态而异（主会话持久、子代理线程每调用重置，两形态均已实测），错位即止损，不得在主 checkout 上执行写操作；**不要用 `git -C`**（单条命令只按前缀匹配，会绕过逐段 deny）；`gh api` 默认未授权，读 PR 评论用 `gh pr view <PR> --comments`。被拒时拆开重试或换等价写法，不要绕。
