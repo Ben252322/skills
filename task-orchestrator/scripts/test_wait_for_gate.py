@@ -4,9 +4,11 @@ import importlib.util
 import json
 import sys
 import unittest
+from pathlib import Path
 from unittest import mock
 
-spec = importlib.util.spec_from_file_location("wfg", "/Users/xiao/.claude/skills/task-orchestrator/scripts/wait_for_gate.py")
+spec = importlib.util.spec_from_file_location(
+    "wfg", str(Path(__file__).resolve().with_name("wait_for_gate.py")))
 wfg = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wfg)
 

@@ -2,9 +2,11 @@
 """Tests for finish_unit.py with mocked gh/run — phase order and abort rules."""
 import importlib.util
 import unittest
+from pathlib import Path
 from unittest import mock
 
-spec = importlib.util.spec_from_file_location("fu", "/Users/xiao/.claude/skills/task-orchestrator/scripts/finish_unit.py")
+spec = importlib.util.spec_from_file_location(
+    "fu", str(Path(__file__).resolve().with_name("finish_unit.py")))
 fu = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fu)
 
