@@ -62,6 +62,14 @@ REMOVED_SIGNALS = [
     ("check-step-removed", re.compile(r"^\s*-\s*name:.*(check|test|lint|gate|coverage|matrix)", re.I),
      (".yml", ".yaml")),
     ("pom-plugin-dep-removed", re.compile(r"<(plugin|artifactId)>"), ("pom.xml",)),
+    # 2026-12-30 semi+removals 开档的机械前置（SKILL.md「gate-infra 处置程序」步骤 2 semi 分支）：
+    # 检查脚本删行命中门禁裁决原语（失败判定/退出码/断言/错误累积）= 删检查语义，命中即止损；
+    # 数据字面量类删行（抽常量、重命名、格式化，#377/#421 型）不命中，走 semi 受审自动修。
+    # 误报可接受（如删注释里提到 exit 1）——命中转人工由人判。
+    ("check-gate-primitive-removed",
+     re.compile(r"(?i)(process\.exit\s*\(|process\.exitCode|sys\.exit\s*\(|\bexit\s+1\b"
+                r"|\bthrow\b|\bassert\.|\bexpect\(|errors?\.push\(|violations?\.push\()"),
+     ("scripts/check-", "ui/scripts/check-", "ui/scripts/test-", ".githooks/")),
 ]
 
 # 整文件删除/改名离开时的路径信号
