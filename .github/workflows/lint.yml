@@ -1,0 +1,44 @@
+name: lint
+
+# 仓库无 CI 时代的合入门禁是「裁决面审查 + 本地机械自检」（见 auto-issue 仓库附录）；
+# 本 workflow 把机械自检部分（check_skills M1/M3 + 单元测试）搬上 CI。
+# 放松边界（治理文件改动审查）不在 CI 覆盖范围，仍由仓库治理流程承担。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ensure zsh
+        run: |
+          if ! command -v zsh >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y zsh
+          fi
+
+      # M1 frontmatter/引用 + M3 脚本可运行（含 skill 根目录一层 *.zsh）。
+      # M2 安装漂移是机器态检查，CI 无 ~/.claude/skills，--skip-install 跳过。
+      # M4 description 重叠只告警，--strict 不计入失败。
+      - name: check_skills gate (M1/M3)
+        run: python3 -I skill-audit/scripts/check_skills.py --repo . --skip-install --strict
+
+      - name: unit tests
+        run: |
+          for t in \
+            no-comments/scripts/test_check_comments.py \
+            no-comments/scripts/test_guard_push_comments.py \
+            task-orchestrator/scripts/test_task_orchestrator.py \
+            task-orchestrator/scripts/test_task_workspace.py \
+            task-orchestrator/scripts/test_finish_unit.py \
+            task-orchestrator/scripts/test_wait_for_gate.py; do
+            echo "== $t"
+            python3 -I "$t"
+          done
