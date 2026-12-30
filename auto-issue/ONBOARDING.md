@@ -78,6 +78,23 @@ skills 源码仓库维护，安装位置 `~/.claude/skills/auto-issue/`；改动
    （如套餐高峰）用数组逐 dict 枚举（dict 可带 `Weekday`，0/7=周日…6=周六）；
    本机实例见 `~/Library/LaunchAgents/com.auto-issue.*.plist`。
 
+## 合入后同步（repo-first 收尾）
+
+治理改动 squash 合入默认分支后，安装位不会自动更新——遗漏同步 = 定时链路持续消费旧代码
+（2026-12-30 实证：抽取器修复合入后未同步，次日审计仍跑旧版）。每个有改动的 skill 目录收尾两步：
+
+```zsh
+rsync -a --delete <仓库>/<skill>/ ~/.claude/skills/<skill>/
+python3 -I ~/.claude/skills/skill-audit/scripts/check_skills.py --repo <仓库根>  # drift 清零才算收尾完成
+```
+
+- auto-issue 批处理由附录 `finish_unit.py --post-merge-cmd` 自动执行（见各仓库 `<slug>.md`「门禁与合入」节）；
+- skill-audit 自身的遗漏由 `run-audit.zsh` 部署自愈兜底：定时轮次在 collect 前检测 skill-audit
+  安装副本 drift，repo 侧新（`changed`/`only_in_repo`）即自动同步后重跑检查；安装位存在 repo 没有
+  的文件（`only_in_install` 任一非空，**含与 `changed` 并存**）视为绕过 repo-first 的人为改动，
+  机器不反向覆盖——**整体**跳过同步（不是部分同步）照常审计，drift 留给审计会话按需转人工；
+  `--dry-run` 只验前置，不含真实自愈。
+
 ## 手动操作
 
 - 跑一批：`zsh ~/.claude/skills/auto-issue/run-batch.zsh <slug>`
