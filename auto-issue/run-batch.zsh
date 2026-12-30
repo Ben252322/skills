@@ -186,13 +186,13 @@ RUN_CLAUDE=(claude)
   # 空轮 exit 0：不写报告、不动 latest-issue-batch.md（交接文件空轮无权覆盖）。
   # 有意取舍（写进 SKILL.md）：空轮跳过该轮恢复检查/孤儿 worktree 清理——有 auto-fix
   # open issue 的轮次必然非空（清理对象都在 auto-fix 集合内），残留最多等到下一个非空轮。
-  repo_url=$(git remote get-url origin 2>/dev/null || true)
+  repo_url=$(git remote get-url origin 2>/dev/null)
   gh_slug=$(print -r -- "$repo_url" | sed -E 's#.*[:/]([^/]+/[^/.]+)(\.git)?$#\1#')
   actionable=""
   if [[ -n "$gh_slug" && "$gh_slug" == */* ]]; then
     actionable=$(gh issue list -R "$gh_slug" --state open --limit 300 \
       --json number,labels \
-      --jq '[.[] | select((([.labels[].name] | index("auto-fix"))) or (([.labels[].name] | index("needs-human")) | not))] | length' 2>/dev/null || true)
+      --jq '[.[] | select((([.labels[].name] | index("auto-fix"))) or (([.labels[].name] | index("needs-human")) | not))] | length' 2>/dev/null)
   fi
   if [[ "$actionable" == 0 ]]; then
     open_n=$(gh issue list -R "$gh_slug" --state open --limit 300 --json number --jq 'length' 2>/dev/null || echo "?")
