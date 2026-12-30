@@ -145,7 +145,7 @@ def main():
     ap.add_argument("--out", help="JSON 输出路径（缺省 stdout）")
     ap.add_argument("--skip-install", action="store_true",
                     help="跳过安装位机器态检查：M2 漂移 + M1 的 ~ 引用存在性"
-                         "（CI 等无安装目录的环境）")
+                         "（CI 等无安装目录的环境；hooks 检查不受此 flag 控制）")
     ap.add_argument("--strict", action="store_true",
                     help="发现项非空时退出码 1（M4 overlap 只告警不参与；CI 配 "
                          "--skip-install 即 M1/M3 门禁）")
@@ -248,7 +248,8 @@ def main():
              or e["script_problems"] or e["drift"])
         for e in findings["skills"].values()
     )
-    print(f"skills-check: {len(skills)} repo skills / {n_issues} with findings / "
+    skip_mark = " [skip-install]" if args.skip_install else ""
+    print(f"skills-check{skip_mark}: {len(skills)} repo skills / {n_issues} with findings / "
           f"{len(findings['overlap_pairs'])} overlap pairs / "
           f"{len(findings['install_only_skills'])} install-only", file=sys.stderr)
     if args.strict and n_issues:
