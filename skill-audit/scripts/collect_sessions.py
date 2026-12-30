@@ -7,7 +7,8 @@
 避免跨窗口信号污染；元数据（title/cwd/start/end/bytes）仍取全文件以保可辨识。
 
 抽取信号（对应 SKILL.md 会话信号维度 S1-S7）：
-  - 档位与 token 成本（模型分布、usage 求和）
+  - 档位与 token 成本（模型分布、usage 求和；含 subagents/ 子代理的实际执行档位
+    与 token，见 subagent_models 字段——D5 档位错配判据的数据源）
   - 用户短消息（纠正/反馈候选）+ 斜杠命令使用
   - Skill / Agent 子代理调用清单
   - 工具报错计数 + 权限拒绝识别（allowlist 缺口）
@@ -145,6 +146,7 @@ def parse_session_file(path, since_epoch=None, skills_dir=SKILLS_DIR):
         "slash_commands": [],
         "sidechain_lines": 0,
         "models": {},
+        "subagent_models": {},  # agentType → {requested: {model: n}, actual: {model: n}}
         "tokens": {"input": 0, "cache_read": 0, "cache_create": 0, "output": 0},
         "assistant_msgs": 0,
         "tool_uses": {},
@@ -308,6 +310,99 @@ def parse_session_file(path, since_epoch=None, skills_dir=SKILLS_DIR):
     return sess
 
 
+def parse_subagents_dir(subdir, since_epoch):
+    """<session-id>/subagents/ 下的子代理信号聚合（D5 档位错配判据的数据源）。
+
+    返回 (subagent_models, tokens_delta, n_files)：
+    - subagent_models: {agentType: {"requested": {model: n}, "actual": {model: n}}}。
+      requested 来自同 stem 的 agent-*.meta.json（只取 agentType/model 两键），
+      actual 来自 agent-*.jsonl assistant 行的 model（请求档位与实际执行档位可能
+      不同——Agent 工具入参只有 subagent_type 名，实际档位只能在这里看到）；
+    - tokens_delta: 子代理 usage 四键求和，由调用方并入所属主会话（不单列不丢弃）；
+    - n_files: 消费的子代理文件数（meta + jsonl，计入 scanned_files）。
+
+    门控与主会话一致：jsonl mtime 早于窗口起点整文件跳过；行级沿用 in_window
+    语义（子代理文件自身首个可解析时间戳早于窗口 → 按旧会话逐行过滤）。
+    坏 meta / 坏行 fail-open 跳过；无 meta 的 jsonl 归 "?" 桶。
+    """
+    sub_models = {}
+    tokens = {"input": 0, "cache_read": 0, "cache_create": 0, "output": 0}
+    n_files = 0
+    try:
+        entries = sorted(os.listdir(subdir))
+    except OSError:
+        return sub_models, tokens, n_files
+
+    metas = {}
+    for name in entries:
+        if not name.endswith(".meta.json"):
+            continue
+        n_files += 1
+        try:
+            with open(os.path.join(subdir, name), encoding="utf-8") as f:
+                m = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(m, dict):
+            metas[name[:-len(".meta.json")]] = m
+
+    for name in entries:
+        if not name.endswith(".jsonl"):
+            continue
+        path = os.path.join(subdir, name)
+        if since_epoch is not None:
+            try:
+                if os.path.getmtime(path) <= since_epoch:
+                    continue
+            except OSError:
+                continue
+        n_files += 1
+        meta = metas.get(name[:-len(".jsonl")]) or {}
+        agent_type = meta.get("agentType") if isinstance(meta.get("agentType"), str) and meta.get("agentType") else "?"
+        slot = sub_models.setdefault(
+            agent_type, {"requested": {}, "actual": {}})
+        requested = meta.get("model")
+        if isinstance(requested, str) and requested:
+            slot["requested"][requested] = slot["requested"].get(requested, 0) + 1
+
+        old_session = False
+        started = False
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(d, dict):
+                    continue
+                ts = d.get("timestamp")
+                line_epoch = iso_to_epoch(ts) if ts else None
+                if ts and not started:
+                    started = True
+                    old_session = (line_epoch is not None
+                                   and since_epoch is not None
+                                   and line_epoch < since_epoch)
+                if not in_window(old_session, line_epoch, since_epoch):
+                    continue
+                if d.get("type") != "assistant":
+                    continue
+                msg = d.get("message") or {}
+                model = msg.get("model")
+                if isinstance(model, str) and model:
+                    slot["actual"][model] = slot["actual"].get(model, 0) + 1
+                usage = msg.get("usage") or {}
+                for key in ("input_tokens", "cache_read_input_tokens",
+                            "cache_creation_input_tokens", "output_tokens"):
+                    v = usage.get(key)
+                    if isinstance(v, (int, float)):
+                        k = {"input_tokens": "input",
+                             "cache_read_input_tokens": "cache_read",
+                             "cache_creation_input_tokens": "cache_create",
+                             "output_tokens": "output"}[key]
+                        tokens[k] += int(v)
+    return sub_models, tokens, n_files
+
+
 def collect(projects_dir, since_epoch, skills_dir=SKILLS_DIR):
     sessions = []
     scanned_files = 0
@@ -326,9 +421,21 @@ def collect(projects_dir, since_epoch, skills_dir=SKILLS_DIR):
                 continue
             scanned_files += 1
             try:
-                sessions.append(parse_session_file(path, since_epoch, skills_dir))
+                sess = parse_session_file(path, since_epoch, skills_dir)
             except OSError as e:
                 print(f"warn: skip unreadable {path}: {e}", file=sys.stderr)
+                continue
+            # 子代理信号聚合进所属主会话（目录 <stem>/subagents/，stem 即 session-id；
+            # 旧会话无此目录静默跳过）。tokens 并入主会话（budget 丢弃时随之回减）；
+            # 项目级 models 保持主会话口径，子代理档位只在 subagent_models 字段。
+            sub_dir = os.path.join(pdir, name[:-len(".jsonl")], "subagents")
+            if os.path.isdir(sub_dir):
+                sub_models, tok_delta, n_sub = parse_subagents_dir(sub_dir, since_epoch)
+                scanned_files += n_sub
+                sess["subagent_models"] = sub_models
+                for k in tok_delta:
+                    sess["tokens"][k] += tok_delta[k]
+            sessions.append(sess)
     sessions.sort(key=lambda s: s["mtime"], reverse=True)
 
     # 项目级聚合
@@ -502,6 +609,96 @@ def _self_check():
         assert sess["user_msgs"] == 0
         assert sess["slash_commands"] == []
 
+        def _assistant_line(model, out_tokens, ts=None):
+            d = {"type": "assistant",
+                 "message": {"model": model,
+                             "usage": {"output_tokens": out_tokens}}}
+            if ts is not None:
+                d["timestamp"] = ts
+            return json.dumps(d, ensure_ascii=False)
+
+        # --- 子代理信号聚合：meta 请求档位 + jsonl 实际档位 + tokens 并入 +
+        # 行级窗口过滤（窗口外 assistant 行不得计入 actual）。
+        # 目录形态对齐真实 projects 布局：<proj>/<session>.jsonl 与
+        # <proj>/<session>/subagents/ 同层相邻（stem 即 session-id）。
+        sub_root = os.path.join(td, "root")
+        proj_dir = os.path.join(sub_root, "proj")
+        sub_dir = os.path.join(proj_dir, "sess-with-sub", "subagents")
+        os.makedirs(sub_dir)
+        main_path = os.path.join(proj_dir, "sess-with-sub.jsonl")
+        with open(main_path, "w", encoding="utf-8") as f:
+            f.write(_user_line("main line", T_AFTER) + "\n")
+        with open(os.path.join(sub_dir, "agent-a.meta.json"), "w",
+                  encoding="utf-8") as f:
+            f.write(json.dumps(
+                {"agentType": "design-reviewer", "model": "opus"}))
+        with open(os.path.join(sub_dir, "agent-a.jsonl"), "w",
+                  encoding="utf-8") as f:
+            f.write("\n".join([
+                _assistant_line("glm-5.4", 500, T_AFTER),
+                _assistant_line("opus-legacy", 9000, T_BEFORE),
+            ]) + "\n")
+        sub_models, tok_delta, n_files = parse_subagents_dir(sub_dir, SINCE)
+        assert sub_models == {"design-reviewer": {
+            "requested": {"opus": 1},
+            "actual": {"glm-5.4": 1, "opus-legacy": 1}}}
+        assert tok_delta == {"input": 0, "cache_read": 0,
+                             "cache_create": 0, "output": 9500}
+        assert n_files == 2  # meta + jsonl 都计入
+
+        # --- 行级过滤只作用于旧会话子代理（首行时间戳早于窗口 → old_session，
+        # 窗口外行不计）；新会话子代理全行保留，与主会话 in_window 真值表一致
+        old_sub_dir = os.path.join(proj_dir, "sess-old", "subagents")
+        os.makedirs(old_sub_dir)
+        with open(os.path.join(old_sub_dir, "agent-c.meta.json"), "w",
+                  encoding="utf-8") as f:
+            f.write(json.dumps({"agentType": "Explore", "model": "haiku"}))
+        with open(os.path.join(old_sub_dir, "agent-c.jsonl"), "w",
+                  encoding="utf-8") as f:
+            f.write("\n".join([
+                _assistant_line("haiku-legacy", 8000, T_BEFORE),  # 窗口外，滤
+                _assistant_line("glm-5.3", 300, T_AFTER),         # 窗口内，计
+            ]) + "\n")
+        sub_models_old, tok_old, _ = parse_subagents_dir(old_sub_dir, SINCE)
+        assert sub_models_old == {"Explore": {
+            "requested": {"haiku": 1}, "actual": {"glm-5.3": 1}}}
+        assert tok_old["output"] == 300
+
+        # --- collect() 集成：scanned_files 含子代理文件、tokens 并入主会话、
+        # 项目级 models 不含子代理档位（保持主会话口径）
+        projects, scanned = collect(sub_root, SINCE)
+        assert scanned == 3  # 主 jsonl + agent-a.jsonl + agent-a.meta.json
+        s = projects["proj"]["sessions"][0]
+        assert s["subagent_models"] == sub_models
+        assert s["tokens"]["output"] == 9500  # 子代理 tokens 并入主会话
+        assert "glm-5.4" not in projects["proj"]["models"]
+
+        # --- mtime 门控：旧子代理 jsonl 整文件跳过
+        with open(os.path.join(sub_dir, "agent-old.jsonl"), "w",
+                  encoding="utf-8") as f:
+            f.write(_assistant_line("opus-ancient", 7, T_AFTER) + "\n")
+        os.utime(os.path.join(sub_dir, "agent-old.jsonl"), (900, 900))
+        sub_models2, tok_delta2, n_files2 = parse_subagents_dir(sub_dir, SINCE)
+        assert "actual" in sub_models2["design-reviewer"]
+        assert sub_models2["design-reviewer"]["actual"] == {"glm-5.4": 1, "opus-legacy": 1}
+        assert tok_delta2["output"] == 9500  # 旧文件的 7 未并入（mtime 跳过）
+
+        # --- 坏 meta fail-open：归 "?" 桶，jsonl 照常解析
+        bad_dir = os.path.join(sub_root, "sess-bad", "subagents")
+        os.makedirs(bad_dir)
+        with open(os.path.join(bad_dir, "agent-b.meta.json"), "w",
+                  encoding="utf-8") as f:
+            f.write("{broken json")
+        with open(os.path.join(bad_dir, "agent-b.jsonl"), "w",
+                  encoding="utf-8") as f:
+            f.write(_assistant_line("glm-5.3", 100, T_AFTER) + "\n")
+        sub_models3, _, _ = parse_subagents_dir(bad_dir, SINCE)
+        assert sub_models3 == {"?": {"requested": {}, "actual": {"glm-5.3": 1}}}
+
+        # --- 向后兼容：无 subagents/ 目录的旧会话 subagent_models == {}
+        sess = parse_session_file(old_path, SINCE, skills_dir)
+        assert sess["subagent_models"] == {}
+
     return 0
 
 
@@ -521,7 +718,7 @@ def main():
     if args.self_check:
         _self_check()
         print("ok: imports, argparse, iso_to_epoch, command_word, "
-              "in_window truth table, slash dedup")
+              "in_window truth table, slash dedup, subagent aggregation")
         return 0
 
     if not os.path.isdir(args.projects_dir):
