@@ -395,7 +395,7 @@ REPORT      status (done|blocked)、改动文件、commit SHA、verify 实跑命
 | 不含 shape 决策 | 不适用 | 不适用 | 不适用 | 不适用 | 不适用 |
 
 - **grounding**：设计引用的既有约束（不能破坏的调用方、跨边界 invariant、必须兼容的表示）带 `file:line`，只点名文件不算。设计输入错了，后面的审查全在验证一个虚构前提。
-- **双稿（design it twice，借鉴 pstack architect）**：同模型、主会话内产出 ≥2 个 sketch，不 spawn 子代理。两稿各先写一行结构前提（状态归属 / 同步调用 vs 事件 / 单聚合 vs 按实体——至少一个结构轴不同）再展开，先写完的不给第二稿当底稿；按接口深度（简单接口藏复杂实现）对比后合成，决策记入模板 Synthesis decision 节。「同一形状的第二种口味」不算备选。同模型产出非重合结果有 3.3 的 A/B 实测间接支撑；本机制试行，按 3.4 审查记录与「迭代优化」校准。
+- **双稿（design it twice，借鉴 pstack architect）**：同模型、主会话内产出 ≥2 个 sketch，不 spawn 子代理。两稿各先写一行结构前提（状态归属 / 同步调用 vs 事件 / 单聚合 vs 按实体——至少一个结构轴不同）再展开，先写完的不给第二稿当底稿；按接口深度（简单接口藏复杂实现）对比后合成，决策记入模板 Synthesis decision 节。「同一形状的第二种口味」不算备选。同模型产出非重合结果有 3.3 的 A/B 实测间接支撑；本机制试行，按 3.4 审查记录与 [references/operations.md](./references/operations.md)「迭代优化」校准。
 - **两问**（轻量档）：①调用方视角先行了吗（usage 决定 shape）？②考虑过第二个结构不同的形状吗？
 - **红旗自查**：设计完成时按 `<SKILL_DIR>/references/design-red-flags.md` 逐条过，命中即改 shape 再送审——红旗在送审前消掉，比在审查轮次里消掉便宜。
 - 模板：`<SKILL_DIR>/references/design-doc-template.md`（全模板档）；给子代理的路径由主会话解析成绝对路径（见第 4 步「路径写法」）。
@@ -521,142 +521,13 @@ Opus 子代理返回后：
 
 **调用方的 Bash 工具超时必须大于 `--timeout` + 10 秒**（脚本默认 `--timeout 300`），或用 `run_in_background: true`；否则宿主先杀掉脚本，会留下没有日志的失败。外部 TERM/INT/HUP 信号会终止 codebuddy 的整个进程组并返回 exit 5。
 
-## 通用性设计
+## 通用性设计与成本（参考）
 
-本框架设计为**通用的流程编排框架**，适用于所有软件开发项目，不限于特定技术栈或项目类型。
+适用范围与通用任务分类速览、`.claude/orchestrator.json` 完整 schema 与六字段语义，见 [references/operations.md](./references/operations.md)「通用性设计」节（新建或审阅项目配置时读，或加载的项目配置含 delegate_min / delegate_patterns / custom_patterns 时读；MODEL_REVIEW 触发字段——always_claude / interface_boundaries / model_review_paths——已内联在第 0.2 步硬规则，其余三字段主干不展开）。成本数字纪律：方案里不写「节省 xx%」这类数字，除非有 `$HOME/.claude/orchestrator-log.jsonl` 实测支撑（事实清单见同文件「成本估算」节）。
 
-### 适用场景
-- 前端项目（React、Vue、微信小程序等）
-- 后端项目（Node.js、Python、Java、Go等）
-- 全栈项目
-- 基础设施代码（Terraform、Kubernetes等）
-- 数据工程项目
-- 机器学习项目
+## 示例场景（参考）
 
-### 通用任务分类
-框架的任务分类基于**认知复杂度**而非技术栈：
-- 需要深度推理 → 默认仍在当前档位做，动 Opus 需满足「模型选择策略」的升级条件；硬规则触发的审查 → Opus
-- 需要设计思考 → 当前档位（低档优先，升级需条件）
-- 机械性执行 → CodeBuddy（按判据 B 的文件数/行数下限决定是否值得委托；低于下限直接执行）
-
-### 项目特定配置
-
-执行本 skill 前按「第 0 步」查找 `.claude/orchestrator.json`（worktree 根和主仓库根两处），如有则加载作为项目特定规则：
-
-```json
-{
-  "delegate_min": {
-    "files": 3,
-    "lines": 100
-  },
-  "model_review_paths": [
-    "**/contracts/**",
-    "**/db/migration/**"
-  ],
-  "interface_boundaries": [
-    ["<客户端目录>/**", "<服务端目录>/**"]
-  ],
-  "always_claude": [
-    "**/*migration*",
-    "**/*payment*",
-    "**/*auth*",
-    "**/*security*"
-  ],
-  "delegate_patterns": [
-    "为 <模块> 按模板批量扩写单元测试",
-    "批量重命名/codemod（≥3 文件）"
-  ],
-  "custom_patterns": {
-    "integration_test_design": "HIGH_REASONING",
-    "unit_test_expansion": "LOW_COMPLEXITY"
-  }
-}
-```
-
-配置字段说明：
-- `delegate_min`: 值得委托的**下限**：机械改动涉及的文件数/行数达到才委托，低于则直接做（旧字段 `codebuddy_threshold` 的「≤3 才委托」语义相反，已废弃）
-- `model_review_paths`: 仓库工作流分级中最高级（L2）的强制深审路径模式，命中即触发第 0.2 步硬规则 4，必须 MODEL_REVIEW
-- `interface_boundaries`: 声明哪些目录构成「接口两端」，供硬规则 2 机械判定；未配置时硬规则 2 记为「不适用（未配置边界）」，不要凭感觉猜
-- `always_claude`: 命中即触发硬规则 1 → 必须 MODEL_REVIEW（审查代理 Opus 档）；同时该路径禁止委托 CodeBuddy
-- `delegate_patterns`: 值得委托 CodeBuddy 的**任务类型**（不是命令；`npm run test:*` 等一次 tool call 就完成的命令不属于此列，直接执行）。与 `delegate_min` 配合：任务类型匹配且达到文件数/行数下限时才委托
-- `custom_patterns`: 项目特定的任务分类覆盖。取值除 `HIGH_REASONING` / `LOW_COMPLEXITY` / `HYBRID` / `MODEL_REVIEW` 外，还可用 `DIRECT_EXEC`（= LOW_COMPLEXITY 且直接执行、不委托）
-
-**注意**：项目配置为可选，不配置时框架仍可正常工作，使用通用的决策规则。
-
-## 成本估算
-
-不要在方案里写「节省 xx%」这类数字，除非有 `$HOME/.claude/orchestrator-log.jsonl` 里的实测记录支撑。已知事实：
-
-- 模型相对单价：Opus > Sonnet >> DeepSeek（具体价格随时间变化，以各自官方定价为准）
-- **最大的成本杠杆通常不是委托，而是 Opus 的使用纪律**：一次 Opus 审查/诊断的花费显著高于普通任务（以 `orchestrator-log.jsonl` 实测为准）。硬规则之外的每次 Opus 调用都要能说出触发了哪条升级条件，说不出就不该调
-- CodeBuddy 每次调用有固定开销：默认工具集约 25k input token，`--tools` 收窄后约 7k；另有数秒启动延迟
-- `codebuddy` 返回的 `total_cost_usd` 实测恒为 0，不能用于统计
-- 真正的成本通常不是 DeepSeek 的 token，而是主会话写委托 prompt、读结果、核对 diff 所花的 token，以及委托失败后的返工
-- 杂务子代理显式派发 haiku（flash 档）省的是主会话上下文（读文件、长输出不进主上下文），从而降低主会话后续每一轮的缓存与输入开销
-
-## 示例场景
-
-### 示例 1：修复单个文件的 bug
-```
-用户：修复 user-service.js 里的并发写入问题
-
-【任务分类】HIGH_REASONING
-【判定依据】涉及数据一致性保证 + 需要理解项目特定约束
-【执行策略】主会话直接执行
-【下一步】Read user-service.js，定位写入路径
-```
-
-### 示例 2：运行测试套件
-```
-用户：跑一下所有测试
-
-【任务分类】LOW_COMPLEXITY（直接执行）
-【判定依据】一次 tool call 就能完成；委托反而多出进程启动和上下文交接
-【执行策略】主会话直接用 Bash 执行，不委托
-【命令】npm run test:verify 2>&1 | tail -n 60
-【失败时】主会话直接分析失败原因
-```
-
-### 示例 3：实现新的批量导入接口
-```
-用户：为订单模块添加批量导入功能
-
-【任务分类】HYBRID
-【判定依据】核心逻辑需设计（去重、验证、事务），但测试可基于模板
-
-阶段 1: 接口设计 - 主会话（当前档位）
-  - 设计批量导入的数据流和错误处理策略
-  - 实现核心业务逻辑
-  - 编写第一个单元测试作为模板
-  - 输出：核心代码 + 测试模板
-
-阶段 2: 测试扩展 - CodeBuddy（通过判据：≥3 个文件的模板化扩写）
-  - 基于模板生成边界条件测试用例，经 bin/delegate.sh --allow-edit
-  - 委托后：核对文件清单 + 主会话亲自跑测试
-  - 输出：完整的测试覆盖
-
-阶段 3: 集成验证 - 主会话（当前档位）
-  - 设计集成测试的数据断言
-  - 执行 code review：若改动 ≥5 文件或 ≥300 行（核心代码加多个测试文件很容易达到），触发硬规则 3，**必须**走 Opus，不得降级
-
-【当前执行】开始阶段 1：接口设计
-```
-
-### 示例 4：设计一个跨模块的状态机（MODEL_REVIEW）
-```
-用户：设计订单状态流转方案
-
-【任务分类】MODEL_REVIEW
-【判定依据】设计文档所在路径已配置进 model_review_paths（硬规则 4；设计文档目录需一并配置才会机械命中）；用户点名「设计后交更强模型审查」同样触发
-【执行策略】当前档位设计 → Opus 审查 → 当前档位修订
-
-阶段 1: 设计初稿 - 当前档位（主会话）
-阶段 2: 深度审查 - Opus（子代理，design-reviewer）
-阶段 3: 修订 - 当前档位（主会话）
-阶段 4: 复核 - Opus（仅当出现 BLOCKER 时）
-```
-
-未命中任何硬规则且未点名时，同一任务按 HYBRID 走：当前档位设计 + 验收清单自查 + 事实项复核，不 spawn Opus。
+4 个分类示例（HIGH_REASONING 单文件修复 / LOW_COMPLEXITY 跑测试 / HYBRID 批量导入 / MODEL_REVIEW 状态机设计，含「未命中硬规则且未点名时按 HYBRID 走」尾注）见 [references/examples.md](./references/examples.md)——第一次套用第 2 步输出格式、或分类拿不准时读。历史完整会话示例见 [MULTI_MODEL_EXAMPLES.md](./MULTI_MODEL_EXAMPLES.md)。
 
 ## 任务完成定义与状态回写（多任务编排）
 
@@ -680,15 +551,9 @@ Opus 子代理返回后：
 
 实测记录（2026-11-27/28）：Task 1 的最终整改 PR 含 27 个文件、+3465 行，审查 6 轮。若按「验收清单 + 拆 PR + 一轮一次修完」执行，预计 2–3 轮可收敛。
 
-## 迭代优化
+## 迭代优化（参考）
 
-`bin/delegate.sh` 每次调用都会向 `$HOME/.claude/orchestrator-log.jsonl` 追加一行（任务、模型、耗时、轮数、token、退出码与原因、是否改动工作区、stderr 摘要）。用它回答这些问题，而不是凭感觉：
-- 哪类任务经常以退出码 2/3/5/6 失败 → 提高该类任务由主会话直接做的概率
-- 委托的 token 与耗时是否真的低于直接做 → 校准「≥3 文件 / ≥100 行」阈值
-- 哪类任务经 Opus 审查发现 BLOCKER → 加入分档硬规则
-- 第 2.4 步的双稿是否产出过结构不同的 shape——每次都收敛到同一形状时，说明同模型双稿在此环境不产生多样性，把双稿收紧到用户点名才触发
-- `preflight` 失败率 → 若某时段 preflight 连续失败，说明 CodeBuddy 不可用，应直接走 Claude，不要靠委托失败去发现
-- 每条日志现在还带 `codebuddy_version`、`stderr_tail`（错误尾部 2000 字符）与 `out_file`（原始输出保留路径，仅失败时）；排查 exit 3 `no_result_event` 时先看这三项
+「用 orchestrator-log.jsonl 校准框架」的问题清单（失败退出码分布、委托阈值校准、双稿多样性、preflight 失败率、日志字段）见 [references/operations.md](./references/operations.md)「迭代优化」节（按实测校准参数时读）。
 
 ## 注意事项
 
