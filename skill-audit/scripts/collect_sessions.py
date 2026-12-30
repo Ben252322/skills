@@ -356,6 +356,15 @@ def parse_subagents_dir(subdir, since_epoch):
                     continue
             except OSError:
                 continue
+        # 与 listdir/getmtime/meta 同一 fail-open 面：listdir 与 open 之间的竞态
+        # （Claude Code 清理子代理 transcript）、目录伪装 *.jsonl（IsADirectoryError）、
+        # 权限拒绝文件都跳过，不把整轮 collect 打崩（docstring「坏 meta / 坏行
+        # fail-open」的「不可读」类扩展，与主会话 warn: skip unreadable 语义一致）
+        try:
+            fh = open(path, encoding="utf-8", errors="replace")
+        except OSError as e:
+            print(f"warn: skip unreadable subagent {path}: {e}", file=sys.stderr)
+            continue
         n_files += 1
         meta = metas.get(name[:-len(".jsonl")]) or {}
         agent_type = meta.get("agentType") if isinstance(meta.get("agentType"), str) and meta.get("agentType") else "?"
@@ -367,7 +376,7 @@ def parse_subagents_dir(subdir, since_epoch):
 
         old_session = False
         started = False
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with fh as f:
             for line in f:
                 try:
                     d = json.loads(line)
@@ -682,8 +691,25 @@ def _self_check():
         assert "actual" in sub_models2["design-reviewer"]
         assert sub_models2["design-reviewer"]["actual"] == {"glm-5.4": 1, "opus-legacy": 1}
         assert tok_delta2["output"] == 9500  # 旧文件的 7 未并入（mtime 跳过）
+        assert n_files2 == 2  # mtime 跳过的不计入（meta + agent-a，agent-old 不算）
 
-        # --- 坏 meta fail-open：归 "?" 桶，jsonl 照常解析
+        # --- since_epoch=None 防御与主会话一致：无 mtime 门控、行级全保留；
+        # agent-old 无 meta → 无 meta 配对归 "?" 桶（fail-open 正确行为）
+        sub_models_n, tok_n, n_files_n = parse_subagents_dir(sub_dir, None)
+        assert sub_models_n["design-reviewer"]["actual"] == {
+            "glm-5.4": 1, "opus-legacy": 1}
+        assert sub_models_n["?"]["actual"] == {"opus-ancient": 1}
+        assert tok_n["output"] == 9507  # 9500 + 旧文件 7
+        assert n_files_n == 3  # meta + agent-a + agent-old
+
+        # --- 不可读 fail-open（M1）：目录伪装 *.jsonl 跳过不崩，不计 n_files
+        os.makedirs(os.path.join(sub_dir, "agent-dir.jsonl"))
+        sub_models4, tok4, n_files4 = parse_subagents_dir(sub_dir, SINCE)
+        assert sub_models4 == sub_models2  # 目录条目不产生任何信号
+        assert tok4 == tok_delta2
+        assert n_files4 == 2
+
+        # --- 坏 meta fail-open：归 "?" 桶，jsonl 照常解析；坏行/非 dict 行跳过
         bad_dir = os.path.join(sub_root, "sess-bad", "subagents")
         os.makedirs(bad_dir)
         with open(os.path.join(bad_dir, "agent-b.meta.json"), "w",
@@ -691,9 +717,14 @@ def _self_check():
             f.write("{broken json")
         with open(os.path.join(bad_dir, "agent-b.jsonl"), "w",
                   encoding="utf-8") as f:
-            f.write(_assistant_line("glm-5.3", 100, T_AFTER) + "\n")
-        sub_models3, _, _ = parse_subagents_dir(bad_dir, SINCE)
+            f.write("\n".join([
+                "{broken json line",
+                "[1, 2]",
+                _assistant_line("glm-5.3", 100, T_AFTER),
+            ]) + "\n")
+        sub_models3, tok3, _ = parse_subagents_dir(bad_dir, SINCE)
         assert sub_models3 == {"?": {"requested": {}, "actual": {"glm-5.3": 1}}}
+        assert tok3["output"] == 100  # 坏行不影响计数
 
         # --- 向后兼容：无 subagents/ 目录的旧会话 subagent_models == {}
         sess = parse_session_file(old_path, SINCE, skills_dir)
