@@ -56,6 +56,7 @@ CI 修复 push 时误拦。建议先在常改动仓库的根放一份：
 | `disabled` | bool | `false` | 整体停用（守卫与 CLI 都直接放行） |
 | `report_only` | bool | `false` | 只报告不阻断（迁移期/观察用） |
 | `allow_patterns` | string[] | `[]` | 正则数组；命中的注释行直接放行（白名单优先于一切分类）。改它会在 PR diff 里可见——团队可见的豁免比口头约定可靠 |
+| `base` | string | — | 显式基线 ref（如 `"origin/develop"`，推荐全限定 ref）：默认分支陈旧/多开发线仓库的基线纠偏。优先级：CLI `--base`（守卫按 push 目标传入远端跟踪 ref）> 此配置 > 探测（origin/HEAD → develop/main）。注意这是显式豁免面：不得配 `HEAD`/`@`/当前分支名——diff 恒空等于整仓豁免，`load_config` 直接报配置错（rc 2）。指向不存在的 ref 同样报配置错（rc 2），守卫侧按 fail-open 放行并留 note（含 checker stderr 原因），不会静默回落到错误基线扫描 |
 
 ## 5. CI 可选增强（仓库 opt-in）
 

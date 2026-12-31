@@ -318,10 +318,13 @@ def git(repo: Path, args, timeout=15):
     )
 
 
-def detect_base_ref(repo: Path, base_arg: str | None) -> str | None:
-    """--base 优先；否则 origin/HEAD -> develop/main，优先取 origin/<name> 远端跟踪引用。"""
+def detect_base_ref(repo: Path, base_arg: str | None, config_base: str | None) -> str | None:
+    """基线优先级：--base（守卫按 push 目标算出的远端跟踪 ref）> 配置 base >
+    origin/HEAD -> develop/main 探测（#43：多开发线仓库 origin/HEAD 陈旧时探测会选错）。"""
     if base_arg:
         return base_arg
+    if config_base:
+        return config_base
     proc = git(repo, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
     candidates = []
     if proc.returncode == 0 and proc.stdout.strip().startswith("origin/"):
@@ -344,7 +347,7 @@ def file_line_set(repo: Path, ref: str, path: str) -> set[str] | None:
 def load_config(root: Path):
     cfg_path = root / ".no-comments.json"
     if not cfg_path.exists():
-        return {"disabled": False, "report_only": False, "allow_patterns": []}
+        return {"disabled": False, "report_only": False, "allow_patterns": [], "base": None}
     try:
         raw = json.loads(cfg_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -355,10 +358,26 @@ def load_config(root: Path):
             pats.append(re.compile(p))
         except re.error as exc:
             raise RuntimeError(f".no-comments.json allow_patterns 正则无效 {p!r}: {exc}") from exc
+    base = raw.get("base")
+    if base is not None and not isinstance(base, str):
+        raise RuntimeError(f".no-comments.json base 须为字符串 ref: {base!r}")
+    if isinstance(base, str):
+        # 豁免面校验（审查 M2）：HEAD/@/当前分支名的 diff 恒为空，等于未声明的
+        # 整仓豁免（与 disabled 等效且不进 PR diff 可见面），配置即报错而非静默生效
+        probe = base.strip()
+        if probe in ("HEAD", "@"):
+            raise RuntimeError(
+                f".no-comments.json base 不得为 {probe!r}：diff 恒空，等于未声明的整仓豁免面")
+        proc = git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
+        cur = proc.stdout.strip() if proc.returncode == 0 else ""
+        if cur and cur != "HEAD" and probe == cur:
+            raise RuntimeError(
+                f".no-comments.json base 指向当前分支 {cur!r}：diff 恒空，等于未声明的整仓豁免面")
     return {
         "disabled": bool(raw.get("disabled", False)),
         "report_only": bool(raw.get("report_only", False)),
         "allow_patterns": pats,
+        "base": base,
     }
 
 
@@ -471,7 +490,9 @@ def format_report(repo, base_ref, report_only, findings, notes, max_show, verbos
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="no-comments diff 注释扫描器")
     ap.add_argument("--repo", default=".", help="仓库根（默认 cwd）")
-    ap.add_argument("--base", default=None, help="基线引用（默认探测 origin/HEAD -> develop/main）")
+    ap.add_argument("--base", default=None,
+                    help="基线引用（默认：配置 base > 探测 origin/HEAD -> develop/main；"
+                         "守卫按 push 目标传入远端跟踪 ref）")
     ap.add_argument("--report-only", action="store_true", help="只报告不阻断（迁移期/误报基线用）")
     ap.add_argument("--json", action="store_true", help="机器可读输出（守卫消费）")
     ap.add_argument("--resolved-by", action="append", default=[], metavar="FILE:LINE|deleted",
@@ -493,7 +514,7 @@ def main(argv=None) -> int:
             if args.json:
                 print(json.dumps({"disabled": True, "findings": [], "blocking": 0, "warn": 0}))
             return 0
-        base_ref = detect_base_ref(root, args.base)
+        base_ref = detect_base_ref(root, args.base, cfg["base"])
         if base_ref is None:
             print("no-comments: 无法探测基线分支（origin/HEAD、develop、main 均不可用），用 --base 指定",
                   file=sys.stderr)

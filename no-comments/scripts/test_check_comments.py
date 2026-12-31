@@ -272,6 +272,48 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("no-comments", err)
 
+    def test_config_base_overrides_probe(self):
+        # #43 处方 2：配置 base 优先于 origin/HEAD -> develop/main 探测。
+        # 探测会落到 main（base 字段同值），配置全限定 ref 后 base 字段随配置变。
+        # base 配当前分支名（feat/unit）会被豁免面校验拒绝，见 test_config_base_current_branch_rejected。
+        repo = make_repo(self.tmp, self.base, self.feat, cfg={"base": "refs/heads/main"})
+        rc, data, _ = run_checker(repo)
+        self.assertEqual((rc, data["blocking"]), (1, 1))
+        self.assertEqual(data["base"], "refs/heads/main")
+
+    def test_cli_base_beats_config_base(self):
+        # 守卫按 push 目标传入的 --base 优先于配置 base
+        repo = make_repo(self.tmp, self.base, self.feat, cfg={"base": "refs/heads/main"})
+        rc, data, _ = run_checker(repo, "--base", "main")
+        self.assertEqual((rc, data["blocking"], data["base"]), (1, 1, "main"))
+
+    def test_config_base_bad_ref_errors(self):
+        # 坏配置 -> rc 2 -> 守卫侧 fail-open 放行并留 note，不得静默回落错误基线
+        repo = make_repo(self.tmp, self.base, self.feat, cfg={"base": "no/such/ref"})
+        rc, _, err = run_checker(repo)
+        self.assertEqual(rc, 2)
+        self.assertIn("no-comments", err)
+
+    def test_config_base_non_string_errors(self):
+        repo = make_repo(self.tmp, self.base, self.feat, cfg={"base": 123})
+        rc, _, err = run_checker(repo)
+        self.assertEqual(rc, 2)
+        self.assertIn("base", err)
+
+    def test_config_base_head_rejected(self):
+        # 豁免面校验（审查 M2）："base": "HEAD" ≡ diff 恒空 ≡ 未声明的整仓豁免
+        repo = make_repo(self.tmp, self.base, self.feat, cfg={"base": "HEAD"})
+        rc, _, err = run_checker(repo)
+        self.assertEqual(rc, 2)
+        self.assertIn("豁免面", err)
+
+    def test_config_base_current_branch_rejected(self):
+        # 当前分支名同理：diff 恒空，配置即报错而非静默放行
+        repo = make_repo(self.tmp, self.base, self.feat, cfg={"base": "feat/unit"})
+        rc, _, err = run_checker(repo)
+        self.assertEqual(rc, 2)
+        self.assertIn("当前分支", err)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
