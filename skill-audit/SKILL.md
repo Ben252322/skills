@@ -21,7 +21,7 @@ digest 是 transcript 的**有损投影**：用户话语按长度排序保 12 �
 | D1 | 触发与路由 | 漏触发（用户意图明显命中某 skill 的 description 却没调用）、误触发、description 触发边界重叠/含糊（用户实际口语 vs description 触发词） | digest 的 title/用户话语/Skill 调用序列；checks 的 overlap_pairs |
 | D2 | 内容正确性 | SKILL.md 写的与脚本/hook 实际行为不符；内部章节矛盾；跨 skill 口径冲突（如 task-orchestrator ↔ auto-issue 缝合处）；过时引用（已改名路径/旧约定残留）；引用路径不存在、脚本跑不起来 | 仓库实读（SKILL.md + scripts 对照）；checks 的 missing_refs / script_problems / frontmatter_error |
 | D3 | 知识回流 | **会话教训未沉淀**：用户在会话里纠正了 agent（短而具体的否定/纠正类话语），但被纠正的 skill 里找不到对应规则——同样的错下次还会犯。逐条核对纠正话语 ↔ 相关 skill 现文，确认「没写进去」才算命中 | digest 的 user_texts（短消息 = 纠正候选）+ 仓库实读 |
-| D4 | 可靠性与权限 | 权限拒绝聚类（headless allowlist 缺口：被拒命令若属批处理必需，说明 allowlist 该补）；失败循环（同错连试 ≥3 次无止损——skill 缺止损/诊断指引）；hook 非零退出；仓库↔安装副本漂移（repo-first 约定被违反） | digest 的 permission_denials / error_samples / interrupts / hook_failures；checks 的 drift |
+| D4 | 可靠性与权限 | 权限拒绝聚类（headless allowlist 缺口：被拒命令若属批处理必需，说明 allowlist 该补）；失败循环（同错连试 ≥3 次无止损——skill 缺止损/诊断指引）；hook 非零退出；仓库↔安装副本漂移（repo-first 约定被违反） | digest 的 permission_denials / denial_samples（被拒命令形态：tool + input 头部，等价写法沉淀的输入）/ error_samples / interrupts / hook_failures；checks 的 drift |
 | D5 | 效率与成本 | 档位错配（重档模型干轻档活、失败循环烧 token）；重复命令序列未脚本化（≥3 会话出现近似多步序列 → 该固化成 script）；SKILL.md 常驻体积可压缩、该下沉 lazy-load 的参考内容 | digest 的 models/tokens/tool_uses/error_samples/subagent_models（子代理请求档位 vs 实际执行档位）；仓库实读 |
 | D6 | 价值与防腐 | 长期零触发 skill（窗口内 0 调用且历史低频 → deprecate 候选，**只报告不建单**——deprecate 是产品决策）；「装了但仓库没有」的 skills 清单（提醒归属）；敏感信息泄漏面（digest/issue 是否可能带出其他项目内容——发现抽取器缺口建单修 collect_sessions.py） | digest 调用统计；checks 的 install_only_skills |
 
