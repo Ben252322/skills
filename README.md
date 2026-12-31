@@ -8,8 +8,8 @@
 | Skill | 用途 |
 | --- | --- |
 | [docs-hygiene](./docs-hygiene/) | 项目文档防腐：目录约定、设计文档生命周期、引用可达性门禁；可 user scope 安装（项目自有文档约定优先），与 task-orchestrator 在状态载体默认约定与文档校验两处衔接 |
-| [task-orchestrator](./task-orchestrator/) | 多模型任务编排：低档优先（flash 档默认主力），Opus 按升级条件介入，CodeBuddy 承接机械批量；ledger 账本推进多任务完工，并行任务独立 worktree |
-| [auto-issue](./auto-issue/) | GitHub issue 自动分诊与批量修复批处理（跨仓库通用骨架）：打标分层 → 串行修复单元 → PR → 按仓库合入策略收尾；每仓库差异由 `~/.claude/auto-issue/repos/` 实例配置驱动（接入见其 [ONBOARDING.md](./auto-issue/ONBOARDING.md)） |
+| [task-orchestrator](./task-orchestrator/) | 多模型任务编排：低档优先（flash 档默认主力），Opus 按升级条件介入，CodeBuddy 承接机械批量；ledger 账本推进多任务完工，并行任务独立 worktree；「有问题」声明与提新 issue 按证据纪律（claim 三件套、置信三档、提单门，试行） |
+| [auto-issue](./auto-issue/) | GitHub issue 自动分诊与批量修复批处理（跨仓库通用骨架）：打标分层 → 串行修复单元 → PR → 按仓库合入策略收尾；每仓库差异由 `~/.claude/auto-issue/repos/` 实例配置驱动（接入见其 [ONBOARDING.md](./auto-issue/ONBOARDING.md)）；verdict/止损评论与批次报告按证据纪律（与 task-orchestrator 同一契约，试行） |
 | [no-comments](./no-comments/) | 代码注释卫生门禁：diff 新增注释行分类处置（叙述/死代码删除、约束类升级为类型/测试/lint 后删并声明证据、外部约束引用放行）；PreToolUse 守卫挂 `git push`，漏做必被拦、规避靠审查；user scope 零 per-repo 配置（安装见其 [INSTALL.md](./no-comments/INSTALL.md)） |
 | [skill-audit](./skill-audit/) | skills 仓库每日审计：增量扫全部会话 transcript 机械抽信号 + 仓库机械检查，六维度（触发路由/内容正确性/知识回流/可靠性与权限/效率成本/价值防腐）产出 findings，去重建 issue 直进 auto-issue 修复队列；launchd 定时（接入见其 [ONBOARDING.md](./skill-audit/ONBOARDING.md)） |
 
@@ -75,3 +75,6 @@ cp docs-hygiene/scripts/check-docs-links.js <项目>/scripts/
 - `task-orchestrator` 的设计纪律（第 2.4 步：红旗清单、双稿、唯一安全事实、设计文档模板）借鉴
   [pstack](https://github.com/PickleBoxer/pstack)（poteto / Lauren Tan，MIT）的 architect /
   blast-radius / rationale-template 机制，按本框架语境裁剪本地化（2026-12-29）。
+  其证据纪律（claim 三件套、置信三档、提单门；`auto-issue` 评论契约同源）借鉴 pstack 的
+  principle-prove-it-works / show-me-your-work / benny triage-issue-reports / why epistemics
+  （2026-12-31）。
