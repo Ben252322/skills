@@ -6,7 +6,10 @@ already lets through; force/mirror/--no-verify pushes are that guard's business
 and will be denied regardless. The push is the single chokepoint where edits
 leave the machine (covers first push AND follow-up pushes to an existing PR
 branch), so fixing findings here is a local amend/commit and the PR's CI runs
-once on a clean diff.
+once on a clean diff. Follow-up pushes scan against the push target's
+remote-tracking ref (resolved from the refspec); first push falls back to the
+checker's config/probe baseline (#43) — 默认分支陈旧/多开发线仓库不再把别线已合入
+内容算成新增。
 
 This is an accident guardrail, NOT a sandbox (same doctrine as guard_git_push):
 `git -C` indirection is resolved, but remote PR creation (`gh pr create -R`),
@@ -31,6 +34,9 @@ OPERATORS = {"|", "||", ";", ";;", "&", "&&", "\n"}
 PUSH_SKIP = re.compile(
     r"(?:^|[\s'\"(&|;=])-{1,2}(?:force|f|force-with-lease|mirror|all|tags|no-verify|delete|d)(?=[\s'\"&|;)=]|$)"
 )
+# 带值选项：解析位置参数（remote/refspec）时连同其值跳过
+PUSH_VALUE_OPTS = {"-C", "--repo", "-o", "--push-option", "--receive-pack", "--exec",
+                   "--recurse-submodules"}
 CHECKER_TIMEOUT = 25  # 纯本地 git 读取，正常远低于此；超时按 guard 故障 fail-open
 MAX_SHOW = 12
 
@@ -61,22 +67,103 @@ def _resolve(target: str, base: Path) -> Path:
     return p if p.is_absolute() else (base / p)
 
 
-def _toplevel(root: Path) -> Path | None:
+def _git(root: Path, args, timeout=5):
     try:
-        proc = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
-                              capture_output=True, text=True, timeout=5)
+        return subprocess.run(["git", "-C", str(root), *args],
+                              capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if proc.returncode != 0:
+
+
+def _toplevel(root: Path) -> Path | None:
+    proc = _git(root, ["rev-parse", "--show-toplevel"])
+    if proc is None or proc.returncode != 0:
         return None
     return Path(proc.stdout.strip())
 
 
-def _push_roots(cmd: str, cwd: Path) -> list[Path]:
-    """按命令链解析每次 push 的仓库根：跟踪 cd 目标；git -C 就地覆盖。
+def _is_remote(root: Path, name: str) -> bool:
+    if re.match(r"^[A-Za-z][\w+.-]*://", name) or name.startswith(("/", ".")):
+        return False  # URL / 路径形态的 repository，配不到远端跟踪 ref
+    proc = _git(root, ["config", "--get", f"remote.{name}.url"])
+    return proc is not None and proc.returncode == 0
+
+
+def _push_base(root: Path, tokens: list[str]) -> str | None:
+    """issue #43 处方 1：follow-up push 的扫描基线取 push 目标分支的远端跟踪 ref
+    （refs/remotes/<remote>/<branch>）——「新增」= 相对该分支远端现值，而非相对默认
+    分支（默认分支陈旧/多开发线仓库按 origin/HEAD 探测会把别线已合入内容反复算成新增）。
+    解析不出 refspec、远端跟踪 ref 缺失（首推）、多 refspec 落到不同分支 -> None，
+    回退 checker 默认探测（配置 base > origin/HEAD -> develop/main）。"""
+    rest = tokens[tokens.index("push") + 1:]
+    positionals, i = [], 0
+    while i < len(rest):
+        t = rest[i]
+        if t in PUSH_VALUE_OPTS:
+            i += 2
+            continue
+        if t.startswith("-"):
+            i += 1
+            continue
+        positionals.append(t)
+        i += 1
+
+    remote, refspecs = "origin", []
+    if positionals and _is_remote(root, positionals[0]):
+        remote, refspecs = positionals[0], positionals[1:]
+    elif positionals:
+        refspecs = positionals
+
+    candidates: set[str] = set()
+    if refspecs:
+        for rs in refspecs:
+            rs = rs.lstrip("+")
+            src, sep, dst = rs.partition(":")
+            if not src:  # ":branch" 删除形态，不产生新增内容
+                return None
+            if not sep:
+                dst = src
+            if dst == "HEAD":
+                proc = _git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
+                if proc is None or proc.returncode != 0:
+                    return None
+                branch = proc.stdout.strip()
+            elif dst.startswith("refs/heads/"):
+                branch = dst[len("refs/heads/"):]
+            else:
+                branch = dst
+            if not branch or branch == "HEAD":  # detached HEAD 解析不出分支名
+                return None
+            candidates.add(f"{remote}/{branch}")
+    else:
+        proc = _git(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])
+        up = proc.stdout.strip() if proc is not None and proc.returncode == 0 else ""
+        if up.startswith(f"{remote}/"):
+            candidates.add(up)
+        elif up and not positionals:  # bare push：基线即上游分支的远端现值
+            candidates.add(up)
+        else:
+            proc = _git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
+            if proc is None or proc.returncode != 0:
+                return None
+            branch = proc.stdout.strip()
+            if not branch or branch == "HEAD":
+                return None
+            candidates.add(f"{remote}/{branch}")
+
+    # 多 refspec 逐个处理：任一远端跟踪 ref 缺失（首推）或落到不同分支 -> 回退默认探测
+    if len(candidates) != 1:
+        return None
+    ref = "refs/remotes/" + candidates.pop()
+    proc = _git(root, ["rev-parse", "--verify", "--quiet", ref])
+    return ref if proc is not None and proc.returncode == 0 else None
+
+
+def _push_plans(cmd: str, cwd: Path) -> list[tuple[Path, str | None]]:
+    """按命令链解析每次 push 的 (仓库根, 扫描基线)：跟踪 cd 目标；git -C 就地覆盖。
     与 guard_git_push 不同，这里 cd 段不是跳过而是要用——worktree 流的 push
     都以 cd <worktree> && git push 出现，session cwd 多半是主仓库（M5）。"""
-    roots = []
+    plans, seen = [], set()
     current = cwd
     for tokens in _segments(cmd):
         i = 0
@@ -96,22 +183,22 @@ def _push_roots(cmd: str, cwd: Path) -> list[Path]:
                 j = rest.index("-C")
                 if j + 1 < len(rest):
                     root = _resolve(rest[j + 1], current)
-            roots.append(root)
-    seen, out = set(), []
-    for r in roots:
-        key = os.path.normpath(str(r))
-        if key not in seen:
-            seen.add(key)
-            out.append(r)
-    return out
+            key = os.path.normpath(str(root))
+            if key not in seen:
+                seen.add(key)
+                plans.append((root, _push_base(root, tokens)))
+    return plans
 
 
-def _run_checker(root: Path):
+def _run_checker(root: Path, base: str | None = None):
     """-> (findings, blocking, warn, notes, report_only) 或 None（出错，fail-open）。"""
+    cmd = [sys.executable, "-I", str(CHECKER), "--repo", str(root), "--json",
+           "--max-show", str(MAX_SHOW)]
+    if base:
+        cmd += ["--base", base]
     try:
         proc = subprocess.run(
-            [sys.executable, "-I", str(CHECKER), "--repo", str(root), "--json",
-             "--max-show", str(MAX_SHOW)],
+            cmd,
             capture_output=True, text=True, timeout=CHECKER_TIMEOUT,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -146,12 +233,12 @@ def evaluate(payload: dict) -> tuple[int, str]:
     cmd = (payload.get("tool_input") or {}).get("command") or ""
     cwd = payload.get("cwd") or os.getcwd()
     notes = []
-    for root in _push_roots(cmd, Path(cwd).resolve()):
+    for root, base in _push_plans(cmd, Path(cwd).resolve()):
         real = _toplevel(root)
         if real is None:
             notes.append(f"skip(非 git 仓库): {root}")
             continue
-        data = _run_checker(real)
+        data = _run_checker(real, base)
         if data is None:
             notes.append(f"skip(检查不可用，fail-open): {real}")
             continue

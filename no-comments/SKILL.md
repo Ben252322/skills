@@ -62,8 +62,9 @@ python3 -I ~/.claude/skills/no-comments/scripts/check_comments.py --repo <仓库
 
 ### 4. 豁免与迁移
 
-- 仓库级：`.no-comments.json`（根目录）配 `allow_patterns`（正则）/`report_only`/`disabled`，
-  见 INSTALL.md。改 allow_patterns 的 PR 可见，团队可见的豁免优于口头约定。
+- 仓库级：`.no-comments.json`（根目录）配 `allow_patterns`（正则）/`report_only`/`disabled`/`base`
+  （显式基线 ref，默认分支陈旧/多开发线仓库的基线纠偏），见 INSTALL.md。
+  改 allow_patterns 的 PR 可见，团队可见的豁免优于口头约定。
 - 迁移期：存量仓库先 `report_only: true` 两周测误报率再转正。
 - 单条合法保留走改写措辞（对注释而言，换个说法避开关键词**就是**合规）；模式化的
   仓库约定走 allow_patterns；不做逐条 inline ack（那本身是新注释，且必然被批量盖）。
@@ -85,7 +86,10 @@ python3 -I ~/.claude/skills/no-comments/scripts/check_comments.py --repo <仓库
   删除后的 diff 自然没有 findings，机械层无从比对）。
 - 不覆盖：force push（由 guard_git_push 拦）、非 diff 途径（web UI 编辑等）、
   不在语法表里的文件类型。
-- 基线引用取本地 `origin/<base>`（守卫不联网 fetch）：长期不 fetch 的仓库可能把
-  远端已合入的行误报为新增——deny 信息里带 base，`git fetch` 一次即可消除；
-  确属仓库约定的进 allow_patterns。
+- 扫描基线（#43 修正）：follow-up push 取 push 目标分支的远端跟踪 ref
+  `refs/remotes/<remote>/<branch>`（守卫从 refspec 解析，不联网 fetch）——「新增」=
+  相对该分支远端现值，默认分支陈旧/多开发线仓库不再把别线已合入内容算成新增；
+  首推/解析不出回退「配置 base > origin/HEAD -> develop/main」探测，探测选错的仓库
+  靠配置 `base` 纠偏。deny 信息里带 base 可核对；本地长期不 fetch 时远端已合入的行
+  仍可能误报为新增，`git fetch` 一次即可消除；确属仓库约定的进 allow_patterns。
 - 误报处置优先级：改写措辞 > allow_patterns > report_only 迁移期 > 放弃阻断。
