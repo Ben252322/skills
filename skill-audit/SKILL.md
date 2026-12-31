@@ -9,7 +9,7 @@ description: skills 仓库每日审计（user scope）：增量扫描全部会�
 
 ## 输入（wrapper 产出，先机械验证可读性再继续——读不到就终止本轮并在报告说明，不得凭记忆编）
 
-- `sessions-digest.json`：窗口内全部项目的会话信号（mtime 增量；字段：cwd/title/用户短消息/模型与 token/Skill 与子代理调用/工具报错/权限拒绝/中断/hook 故障）；各会话的 `subagent_models` 按 agentType 聚合子代理请求档位 vs 实际执行档位（`tokens` 含子代理用量，项目级 `models` 保持主会话口径）；
+- `sessions-digest.json`：窗口内全部项目的会话信号（mtime 增量；字段：cwd/title/用户短消息/模型与 token/Skill 与子代理调用/工具报错/权限拒绝/中断/hook 故障）；各会话的 `subagent_models` 按 agentType 聚合子代理请求档位 vs 实际执行档位（`tokens` 含子代理用量，项目级 `models` 保持主会话口径）；顶层 `unparsed_sessions/unparsed_bytes/unparsed_files` 计零信号文件（有行过窗口门控但无 user/assistant 信号——未被解析的格式，审计据此发现覆盖缺口），不计入项目 `n_sessions`/`bytes`；
 - `skills-check.json`：仓库机械检查（frontmatter、引用存在性、安装漂移、脚本可运行、description 重叠对）。
 
 digest 是 transcript 的**有损投影**：用户话语按长度排序保 12 条、报错样本保 2 条、超预算丢最旧会话（`dropped_oldest_for_budget` 计数在案）。研判时引用证据写「会话号 + 计数 + 概述」，需要原文时只在报告里注明「digest 不够，下轮考虑收紧抽取」，**不回头读 transcript**（--add-dir 没放行，也不该放行）。

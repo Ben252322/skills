@@ -157,6 +157,7 @@ def parse_session_file(path, since_epoch=None, skills_dir=SKILLS_DIR):
         "error_samples": [],  # 最多 2 条截断样本（含权限拒绝）
         "hook_failures": 0,
         "hook_samples": [],
+        "unparsed": False,  # 收尾判定：有行过窗口门控但零 user/assistant 信号（未被解析的格式）
     }
     seen_cwd = False
     old_session = False  # 会话 start 早于窗口起点；True 后逐行按时间戳过滤信号
@@ -307,6 +308,13 @@ def parse_session_file(path, since_epoch=None, skills_dir=SKILLS_DIR):
 
     # 用户话语排序：短的在前（纠正/反馈通常是短句），保 12 条
     sess["user_texts"] = sorted(sess["user_texts"], key=len)[:12]
+    # 零信号检测（unparsed，#48）：存在未被解析的会话格式，digest 顶层可见、审计据此
+    # 决定是否扩展解析器。判据 = 零 assistant/user 信号且确有行被消费（in_window_lines>0
+    # 或全文件无时间戳）——排除「旧会话整段在窗口外」（start 非 None 且 in_window_lines==0，
+    # 那是窗口门控的正常清零，本函数 docstring 设计的区分对象，不是解析缺口）。
+    if (sess["assistant_msgs"] == 0 and sess["user_msgs"] == 0
+            and (sess["in_window_lines"] > 0 or sess["start"] is None)):
+        sess["unparsed"] = True
     return sess
 
 
@@ -415,6 +423,9 @@ def parse_subagents_dir(subdir, since_epoch):
 def collect(projects_dir, since_epoch, skills_dir=SKILLS_DIR):
     sessions = []
     scanned_files = 0
+    unparsed_sessions = 0
+    unparsed_bytes = 0
+    unparsed_files = []  # 诊断样本（cap 5）：dir/file/bytes，供审计定位覆盖缺口
     for proj in sorted(os.listdir(projects_dir)):
         pdir = os.path.join(projects_dir, proj)
         if not os.path.isdir(pdir):
@@ -433,6 +444,17 @@ def collect(projects_dir, since_epoch, skills_dir=SKILLS_DIR):
                 sess = parse_session_file(path, since_epoch, skills_dir)
             except OSError as e:
                 print(f"warn: skip unreadable {path}: {e}", file=sys.stderr)
+                continue
+            if sess.get("unparsed"):
+                # 零信号文件不进项目聚合（n_sessions/bytes 不被稀释），也不进 trim 候选
+                # （预算字节不被其占用）；顶层计数 + 字节合计 + 样本可见，审计据此
+                # 发现并诊断覆盖缺口。
+                unparsed_sessions += 1
+                unparsed_bytes += sess["bytes"]
+                if len(unparsed_files) < 5:
+                    unparsed_files.append(
+                        {"dir": os.path.basename(pdir), "file": name,
+                         "bytes": sess["bytes"]})
                 continue
             # 子代理信号聚合进所属主会话（目录 <stem>/subagents/，stem 即 session-id；
             # 旧会话无此目录静默跳过）。tokens 并入主会话（budget 丢弃时随之回减）；
@@ -462,7 +484,8 @@ def collect(projects_dir, since_epoch, skills_dir=SKILLS_DIR):
         for m, c in s["models"].items():
             p["models"][m] = p["models"].get(m, 0) + c
     # digest 尺寸预算：超限从最旧会话开始丢（保最近，丢的计数上报）
-    return projects, scanned_files
+    return (projects, scanned_files,
+            unparsed_sessions, unparsed_bytes, unparsed_files)
 
 
 def trim_to_budget(projects, budget):
@@ -562,6 +585,19 @@ def _self_check():
         sess = parse_session_file(old_path)
         assert sess["user_msgs"] == 5
         assert sess["in_window_lines"] == 5
+
+        # --- unparsed 零信号检测（#48）：有行过门控但零 user/assistant 信号
+        fmt_path = _write("fmt.jsonl", [
+            json.dumps({"type": "summary", "timestamp": T_AFTER, "summary": "s"}),
+            json.dumps({"type": "progress", "timestamp": T_AFTER, "data": "x"}),
+        ])
+        sess = parse_session_file(fmt_path, SINCE, skills_dir)
+        assert sess["unparsed"] is True
+        # 窗口外旧会话（start 非 None、in_window_lines==0）不是 unparsed——窗口门控
+        # 正常清零，非解析缺口
+        old_only = _write("old-only.jsonl", [_user_line("old-start", T_START_OLD)])
+        sess = parse_session_file(old_only, SINCE, skills_dir)
+        assert sess["unparsed"] is False
 
         # --- M3：name→name 同词相邻 = 两次独立调用，不得去重漏计
         dup_path = _write("dup.jsonl", [
@@ -675,12 +711,27 @@ def _self_check():
 
         # --- collect() 集成：scanned_files 含子代理文件、tokens 并入主会话、
         # 项目级 models 不含子代理档位（保持主会话口径）
-        projects, scanned = collect(sub_root, SINCE)
+        projects, scanned, unparsed_n, unparsed_bytes, unparsed_files = collect(
+            sub_root, SINCE)
         assert scanned == 3  # 主 jsonl + agent-a.jsonl + agent-a.meta.json
         s = projects["proj"]["sessions"][0]
         assert s["subagent_models"] == sub_models
         assert s["tokens"]["output"] == 9500  # 子代理 tokens 并入主会话
         assert "glm-5.4" not in projects["proj"]["models"]
+
+        # --- unparsed 集成（#48）：零信号文件不进项目聚合，顶层计数/字节/样本可见
+        with open(os.path.join(sub_root, "proj", "zero.jsonl"), "w",
+                  encoding="utf-8") as f:
+            f.write(json.dumps({"type": "summary", "timestamp": T_AFTER,
+                                "summary": "unparsed-fmt"}) + "\n")
+        projects, scanned, unparsed_n, unparsed_bytes, unparsed_files = collect(
+            sub_root, SINCE)
+        assert scanned == 4  # 主 jsonl + agent-a.jsonl + agent-a.meta.json + zero.jsonl
+        assert projects["proj"]["n_sessions"] == 1  # 零信号文件不计入项目聚合
+        assert unparsed_n == 1
+        assert unparsed_bytes > 0
+        assert unparsed_files == [
+            {"dir": "proj", "file": "zero.jsonl", "bytes": unparsed_bytes}]
 
         # --- mtime 门控：旧子代理 jsonl 整文件跳过
         with open(os.path.join(sub_dir, "agent-old.jsonl"), "w",
@@ -749,7 +800,8 @@ def main():
     if args.self_check:
         _self_check()
         print("ok: imports, argparse, iso_to_epoch, command_word, "
-              "in_window truth table, slash dedup, subagent aggregation")
+              "in_window truth table, slash dedup, subagent aggregation, "
+              "unparsed detection")
         return 0
 
     if not os.path.isdir(args.projects_dir):
@@ -758,7 +810,8 @@ def main():
     since = args.since_epoch if args.since_epoch is not None \
         else time.time() - args.days * 86400
 
-    projects, scanned = collect(args.projects_dir, since, args.skills_dir)
+    projects, scanned, unparsed_n, unparsed_bytes, unparsed_files = collect(
+        args.projects_dir, since, args.skills_dir)
     dropped = trim_to_budget(projects, args.max_total_bytes)
     digest = {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -766,6 +819,9 @@ def main():
         "since_iso": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(since)),
         "scanned_files": scanned,
         "dropped_oldest_for_budget": dropped,
+        "unparsed_sessions": unparsed_n,
+        "unparsed_bytes": unparsed_bytes,
+        "unparsed_files": unparsed_files,
         "projects": list(projects.values()),
     }
     payload = json.dumps(digest, ensure_ascii=False)
@@ -778,6 +834,7 @@ def main():
         print(payload)
     n_sess = sum(p["n_sessions"] for p in projects.values())
     print(f"digest: {n_sess} sessions / {scanned} files scanned / "
+          f"{unparsed_n} unparsed ({unparsed_bytes} bytes) / "
           f"{dropped} dropped for budget / {len(payload)} chars", file=sys.stderr)
     return 0
 
