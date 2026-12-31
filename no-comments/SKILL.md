@@ -86,6 +86,9 @@ python3 -I ~/.claude/skills/no-comments/scripts/check_comments.py --repo <仓库
   删除后的 diff 自然没有 findings，机械层无从比对）。
 - 不覆盖：force push（由 guard_git_push 拦）、非 diff 途径（web UI 编辑等）、
   不在语法表里的文件类型。
+- 扫描面与推送面的偏差：refspec src≠HEAD 的形态（如 `git push origin other:target`）
+  扫的是 HEAD 工作树相对基线的 diff，不校验 src ref 指向的内容——src 与 HEAD 分叉时
+  被推送的内容与被扫描的内容可能不同（checker 尚无 `--head` 参数，属已知边界）。
 - 扫描基线（#43 修正）：follow-up push 取 push 目标分支的远端跟踪 ref
   `refs/remotes/<remote>/<branch>`（守卫从 refspec 解析，不联网 fetch）——「新增」=
   相对该分支远端现值，默认分支陈旧/多开发线仓库不再把别线已合入内容算成新增；

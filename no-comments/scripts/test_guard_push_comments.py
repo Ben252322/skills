@@ -134,6 +134,14 @@ class GuardEvaluateTest(unittest.TestCase):
         code, _ = guard.evaluate(payload("git push origin feat/unit", repo))
         self.assertEqual(code, 0)
 
+    def test_checker_rc2_note_carries_stderr(self):
+        # M3：checker rc 2（坏基线配置）fail-open 放行，note 带 stderr 原因不静默
+        repo = make_repo(self.tmp, self.base, self.dirty, cfg={"base": "no/such/ref"})
+        code, msg = guard.evaluate(payload("git push origin feat/unit", repo))
+        self.assertEqual(code, 0)
+        self.assertIn("rc 2", msg)
+        self.assertIn("no-comments", msg)
+
 
 class PushBaseTest(unittest.TestCase):
     """_push_base 的 refspec 解析矩阵（#43 处方 1）。"""
@@ -215,6 +223,23 @@ class GuardBaselineTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("constraint", msg)
         self.assertIn("refs/remotes/origin/feat/unit", msg)  # deny 信息里的 base 可核对
+
+    def test_chain_push_distinct_targets_scans_each(self):
+        # 审查 B1 回归：链式双目标 push 各自取各自基线扫描——按 root 去重会把
+        # 第二条的基线吞掉使其免检。场景复刻 reviewer 实证：a 已同步违例 HEAD
+        # （扫描干净），b 落后干净基线（diff 含新增违例），第二条必须仍被拦。
+        repo = make_stale_head_repo(self.tmp)
+        sh(repo, "push", "origin", "HEAD:feat/unit-b")  # b = 干净基线
+        (repo / "app.py").write_text(
+            "x = 1\n# do not remove this line\ny = 2\n# 别删\n", encoding="utf-8")
+        sh(repo, "add", "-A")
+        sh(repo, "commit", "-m", "dirty")
+        sh(repo, "push", "origin", "HEAD:feat/unit-a")  # a 同步到违例 HEAD
+        code, msg = guard.evaluate(payload(
+            "git push origin HEAD:feat/unit-a && git push origin HEAD:feat/unit-b", repo))
+        self.assertEqual(code, 2)
+        self.assertIn("constraint", msg)
+        self.assertIn("refs/remotes/origin/feat/unit-b", msg)
 
 
 class GuardMainContractTest(unittest.TestCase):

@@ -361,6 +361,18 @@ def load_config(root: Path):
     base = raw.get("base")
     if base is not None and not isinstance(base, str):
         raise RuntimeError(f".no-comments.json base 须为字符串 ref: {base!r}")
+    if isinstance(base, str):
+        # 豁免面校验（审查 M2）：HEAD/@/当前分支名的 diff 恒为空，等于未声明的
+        # 整仓豁免（与 disabled 等效且不进 PR diff 可见面），配置即报错而非静默生效
+        probe = base.strip()
+        if probe in ("HEAD", "@"):
+            raise RuntimeError(
+                f".no-comments.json base 不得为 {probe!r}：diff 恒空，等于未声明的整仓豁免面")
+        proc = git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
+        cur = proc.stdout.strip() if proc.returncode == 0 else ""
+        if cur and cur != "HEAD" and probe == cur:
+            raise RuntimeError(
+                f".no-comments.json base 指向当前分支 {cur!r}：diff 恒空，等于未声明的整仓豁免面")
     return {
         "disabled": bool(raw.get("disabled", False)),
         "report_only": bool(raw.get("report_only", False)),

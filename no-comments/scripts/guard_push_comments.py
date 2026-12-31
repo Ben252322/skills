@@ -162,7 +162,9 @@ def _push_base(root: Path, tokens: list[str]) -> str | None:
 def _push_plans(cmd: str, cwd: Path) -> list[tuple[Path, str | None]]:
     """按命令链解析每次 push 的 (仓库根, 扫描基线)：跟踪 cd 目标；git -C 就地覆盖。
     与 guard_git_push 不同，这里 cd 段不是跳过而是要用——worktree 流的 push
-    都以 cd <worktree> && git push 出现，session cwd 多半是主仓库（M5）。"""
+    都以 cd <worktree> && git push 出现，session cwd 多半是主仓库（M5）。
+    去重按 (root, base)：新语义下同 root 不同目标的基线不同，按 root 去重会
+    吞掉链式第二条 push 的扫描使其免检（#43 审查 B1）。"""
     plans, seen = [], set()
     current = cwd
     for tokens in _segments(cmd):
@@ -183,10 +185,11 @@ def _push_plans(cmd: str, cwd: Path) -> list[tuple[Path, str | None]]:
                 j = rest.index("-C")
                 if j + 1 < len(rest):
                     root = _resolve(rest[j + 1], current)
-            key = os.path.normpath(str(root))
+            base = _push_base(root, tokens)
+            key = (os.path.normpath(str(root)), base)
             if key not in seen:
                 seen.add(key)
-                plans.append((root, _push_base(root, tokens)))
+                plans.append((root, base))
     return plans
 
 
@@ -210,7 +213,11 @@ def _run_checker(root: Path, base: str | None = None):
         except json.JSONDecodeError:
             return None
         return data
-    return None  # rc 2：checker 自身错误一律 fail-open，不拦 push
+    if proc.returncode == 2:
+        # rc 2 = checker 配置/仓库态错误：fail-open 照常放行，note 上浮原因供排查（M3）
+        err = " / ".join((proc.stderr or "").strip().splitlines())[:200] or "(无 stderr)"
+        return {"notes": [f"checker rc 2（配置或仓库态错误，fail-open）: {err}"]}
+    return None  # 超时/OSError/坏输出：fail-open 无说明
 
 
 def _deny_message(root: Path, data: dict) -> str:
