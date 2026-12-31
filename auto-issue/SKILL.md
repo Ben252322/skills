@@ -30,6 +30,7 @@ description: GitHub issue 自动分诊与批量修复批处理（user scope，�
   - `~/.claude/auto-issue/repos/` 下已知文件名（`<slug>.zsh` / `<slug>.md`）的读取走 Read 工具（需 `EXTRA_DIRS` 含该目录；被拒按可读性前置处理，本轮结束）；orchestrator-reviews 的最新交接报告优先读 wrapper 落的固定名副本 `<WORKSPACES>/latest-issue-batch.md`（已知路径，`--add-dir` 内 Read 可达，无需列举），副本不存在或 Read 被拒再回退 `ls -t` 列举，列举被拒即跳过交接阅读并在报告注明；
   - `~/.claude/auto-issue/run/<slug>/`（wrapper 运行时目录：lock/pid、logs）可达性随各仓 allowlist 而异、**不作必验项**——锁互斥本由 wrapper PID 锁保证，agent 侧无需读锁文件（run/ 未进 `EXTRA_DIRS` 的仓库探测结构性被拒，实测单会话 14 次拒绝的形态就是反复探它，2026-12-31 审计复核）；需要批次/锁状态时改读替代信息源：wrapper 日志文件头 `batch start` 行、日志文件名（`logs/YYYYMMDD-HHMMSS.log` 即槽位点火时刻）、批次报告时间戳；任何形态被拒 1 次即按「无锁信息」继续，不重试、不换命令形态再试；
   - **重试上限：同型命令同型拒绝最多试 1 次，第二次起即换写法或跳过；跳过仅限非必验项**——可读性前置与 `gh auth` / 仓库级外部依赖等必验项无等价写法时按不满足处理，本轮结束并在报告说明；**结构性不可达路径（目录未进 `EXTRA_DIRS`/allow，如 run/ 锁目录、`~/Library/LaunchAgents`）重试无意义**——被拒 1 次即认定「该路径本会话不可达」，改走替代信息源或按无信息继续，不换命令形态再试（换形态 = 同错重犯，2026-12-31 沉淀；必验项不在此列，仍按上句本轮结束）。
+  - **Write 落位纪律（2027-01-01 沉淀，2026-12-31 批次 `/private/tmp` Write 拒绝实测）**：一切暂存文件（PR body、issue 评论/止损恢复文本、diff、marker 草稿等）一律 Write 落 `<WORKSPACES>/`（已知路径、`--add-dir` 授权内，Write 可正常写——阶段 3 报告同款落位）；`/private/tmp` 与 `~/.claude` 直写属结构性被拒（目录未进授权面），套用上条「结构性不可达路径」——被拒前就不试、不重试；`gh pr create --body-file` / `gh pr comment --body-file` / `gh issue comment --body-file` 的文件参数消费 WORKSPACES 路径。
 - 环境变量：`ISSUE_BATCH_SIZE`（默认 3）、`ISSUE_PARALLEL` 已废弃（2026-12-25 起固定串行，变量仅为旧配置兼容保留）；
 - 标签体系：`auto-fix`（绿，排队）、`needs-human`（橙红，转人工）、`lvl:L0|L1|L2`（分层排序）、`dom:<domain>`（互斥键；配置 `DOM_LABELS` 为空则不打 dom 标签，对应互斥约束失效）、`gate-infra`（紫，门禁基建单元标记——分诊预判或 PR 级机械复核命中即打，处置分流见「gate-infra 处置程序」）、`manual-merge`（打在 PR 上：放松扫描或审查发现放松型改动，请求人工合入）。标签不存在时创建用幂等单命令 `gh label create <名> --force --color <色> --description <述>`（`--force` 对已存在标签仅更新颜色/描述，无破坏、无竞态——不要「先判断不存在再创建」二段式，目标仓标签集稳定后每轮必撞 already exists 机械失败，2026-12-30 批次实测）。
 
@@ -144,10 +145,12 @@ description: GitHub issue 自动分诊与批量修复批处理（user scope，�
 3. 实现与测试：严格按目标仓库 AGENTS.md/CLAUDE.md 的测试与评审要求（补哪些测试、跑哪些检查、生成产物同步等）；附录 `<slug>.md` 有具体命令的按附录。**E2E 类 L1 修复：首次 push 前按附录对受影响 spec 做本地预跑**（把 CI 红灯的长往返换成分钟级本地反馈；环境起不来或权限被拒时在 PR body 说明后直接依赖 CI，不绕权限）；**push 前按「gate-infra 处置程序」步骤 2/3 完成 --tier 路径复核与放松信号扫描（全部单元必跑）**——扫描命中也照样 push 开 PR，打 `manual-merge` 并贴命中清单，由人工判定；
 4. 提交信息 `fix: <一句话> (#<n>)`。仓库有子模块的，提交顺序按仓库文档/附录。
 5. PR → `DEFAULT_BRANCH`，body 通用机械要求：独立验证小节，标题必须是 `## 验证`（policy 若按 `^## 验证$` 正则硬校验，写「## 验证步骤」即被拒——实测教训固化于此）+ `Closes #<n>` + UI 变更附截图；仓库 policy 有额外硬校验（如必须引用 design 文档路径）按附录 `<slug>.md`。
+   body 草稿先 Write 落 `<WORKSPACES>/pr-body-<n>.md`，经 `gh pr create --body-file` 消费（不写 `/private/tmp`，见前置检查「Write 落位纪律」）。
 6. 门禁与合入（`MERGE_POLICY`，**配置缺省一律视为 `pr-only`**，保守默认）：
    - `pr-only`：等 CI 绿后停在 PR，报告标注「待人工合入」；
    - `auto-policy`：按仓库附录执行（典型：CI 绿后取仓库内 policy 脚本执行 `--merge`；L2 先按仓库流程走 MODEL_REVIEW 并在 PR 留 marker 评论）。
    - **CI 等待纪律（2026-12-28 修订，对齐 harness 设计 §3.3）**：PR 门禁等待唯一入口是 `wait_for_gate.py`，以后台方式运行（run_in_background 等完成通知——脚本默认 --max-wait 40min，前台 Bash 600s 上限跑不完）：`python3 -I ~/.claude/skills/task-orchestrator/scripts/wait_for_gate.py --repo OWNER/REPO --pr N --rerun-infra`（须带 `--rerun-infra`，基建红灯自动 rerun 一次而非消耗止损计数；退出码 0绿/1pending/2红灯/3同步/4超时/5用法或 API 错误）。`gh run watch` 仅限 wait_for_gate 不覆盖的非 PR run（tag/手动触发），同样后台运行；后台 watcher 用于 PR 门禁属设计 §3.3 明令避免的泄漏模式。主会话前台 `sleep ≥60s` 轮询被 `guard_fg_sleep.py` hook 直接拒绝（<60s 短同步点不受限）。没有新的失败信息不得在 run 排队/在跑时再 push——每多 push 一次就取消一轮 25–35 分钟的在跑 CI（2026-12-27 单批两次实测）。红灯先读失败 job 日志定位根因，一次修复一次 push；等待窗口按「流水线化」推进下一单元。**推送纪律（2026-12-29 对齐仓库推送纪律设计 §2.1）**：push 仅在单元完成且本地预检通过后发生（每单元一次）；修复合批一轮一推；合入前默认分支漂移同步与待推改动合并为一次推送，同步换 head 后按仓库 L2 规则**复审增量**并以新 head 重发 marker；绿 PR 就绪即走 policy 合入。
+   marker 草稿先 Write 落 `<WORKSPACES>/marker-pr<PR>.md`，经 `gh pr comment <PR> --body-file` 发出（初发与重发同款，见前置检查「Write 落位纪律」）。
 7. 串行纪律：上一单元合入并 `done` 后，才开下一单元的 PR；实现提前时，开 PR 前先 `git merge origin/<DEFAULT_BRANCH>` 对齐基线（一次性对齐，无级联）。正常流程不出现 base moved；若因中断残留多个 open PR，逐个按级联流程收敛（merge → 重推 → 等 CI →（有 marker 机制的）重发 marker → 合入），回到至多 1 个 open PR 后再续新单元。
 8. 合入成功（或 pr-only 下人工确认合入）→ `gh issue close <n> -c "fixed in #<PR>"`（PR 合入未必自动关 issue）→ `task_workspace.py done fix-issue-<n> --repo <路径> --delete-branch` 清理 worktree 并删除本地分支（squash 合入后本地分支不会被 git 判为 merged，`--delete-branch` 走 `-D`；仅在合入已确认后使用）。
 
@@ -173,6 +176,8 @@ description: GitHub issue 自动分诊与批量修复批处理（user scope，�
 - 外延型 gate-infra 单元的放松信号扫描或 MODEL_REVIEW 发现放松型改动，裁决面（absolute-reviewable）单元审查发现自利/裁决语义变更，semi（semi+removals）单元审查发现检查语义删除，收紧型单元任一确认不成立 → 立即止损转人工，不进入「修复后重审」。
 
 止损动作：`gh issue edit <n> --remove-label auto-fix --add-label needs-human` + 评论说明卡在哪一步、已尝试什么。
+
+止损评论文本先 Write 落 `<WORKSPACES>/issue-<n>-yield.md`，经 `gh issue comment <n> --body-file` 发出（不写 `/private/tmp`，见前置检查「Write 落位纪律」）。
 
 ### 轮末复分诊（2026-12-28 起）
 
