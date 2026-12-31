@@ -154,12 +154,14 @@ def parse_session_file(path, since_epoch=None, skills_dir=SKILLS_DIR):
         "subagent_types": [],
         "tool_errors": 0,
         "permission_denials": 0,
-        "error_samples": [],  # 最多 2 条截断样本（含权限拒绝）
+        "error_samples": [],  # 最多 2 条截断样本（不含权限拒绝——拒绝进 denial_samples 分槽）
+        "denial_samples": [],  # 最多 3 条 {tool, input 头部, message 头部}（#49 分槽：被拒命令形态可见，等价写法沉淀的输入）
         "hook_failures": 0,
         "hook_samples": [],
         "unparsed": False,  # 收尾判定：有行过窗口门控但零 user/assistant 信号（未被解析的格式）
     }
     seen_cwd = False
+    tool_calls = {}  # tool_use_id → {tool, input 头部}：assistant 行登记，tool_result 拒绝时回查（#49；窗口外行不登记，fail-open 退化为 message-only 样本）
     old_session = False  # 会话 start 早于窗口起点；True 后逐行按时间戳过滤信号
     # 相邻包装块状态（kind ∈ None/'message'/'name'）：成对去重只针对 message→name 相邻
     # 同词——若包装对跨 user 行出现（每行一个标签块），这是同一命令的包装对；当前真实
@@ -242,7 +244,17 @@ def parse_session_file(path, since_epoch=None, skills_dir=SKILLS_DIR):
                                 low = txt.lower()
                                 if any(k in low for k in PERMISSION_KEYWORDS):
                                     sess["permission_denials"] += 1
-                                if len(sess["error_samples"]) < 2 and txt.strip():
+                                    # 分槽（#49）：拒绝样本带 tool/input 头部进独立槽，
+                                    # 不再被高频会话的普通报错挤出采样槽——auto-issue
+                                    # 「同型拒绝沉淀等价写法」依赖看到被拒命令本身
+                                    if len(sess["denial_samples"]) < 3:
+                                        call = tool_calls.get(b.get("tool_use_id")) or {}
+                                        sess["denial_samples"].append({
+                                            "tool": call.get("tool"),
+                                            "input": call.get("input"),
+                                            "message": txt[:MAX_SAMPLE_CHARS],
+                                        })
+                                elif len(sess["error_samples"]) < 2 and txt.strip():
                                     sess["error_samples"].append(txt[:MAX_SAMPLE_CHARS])
                 for text in extract_text(content):
                     if not text:
@@ -300,6 +312,12 @@ def parse_session_file(path, since_epoch=None, skills_dir=SKILLS_DIR):
                         name = b.get("name") or "?"
                         sess["tool_uses"][name] = sess["tool_uses"].get(name, 0) + 1
                         inp = b.get("input") or {}
+                        tid = b.get("id")
+                        if tid:
+                            tool_calls[tid] = {
+                                "tool": name,
+                                "input": json.dumps(inp, ensure_ascii=False)[:120],
+                            }
                         if name == "Skill" and isinstance(inp.get("skill"), str):
                             sess["skills_invoked"].append(inp["skill"])
                         if name == "Agent" and isinstance(inp.get("subagent_type"), str):
@@ -598,6 +616,39 @@ def _self_check():
         old_only = _write("old-only.jsonl", [_user_line("old-start", T_START_OLD)])
         sess = parse_session_file(old_only, SINCE, skills_dir)
         assert sess["unparsed"] is False
+
+        # --- denial 分槽（#49）：权限拒绝样本进 denial_samples（带 tool/input 头部，
+        # 不占 error_samples 槽）；普通报错仍进 error_samples
+        deny_path = _write("deny.jsonl", [
+            json.dumps({"type": "assistant", "timestamp": T_AFTER, "message": {
+                "model": "glm-5.3-flash", "content": [
+                    {"type": "tool_use", "id": "tu_1", "name": "Bash",
+                     "input": {"command": "git push --force origin main"}}]}},
+                ensure_ascii=False),
+            json.dumps({"type": "user", "timestamp": T_AFTER, "message": {
+                "content": [{"type": "tool_result", "tool_use_id": "tu_1",
+                             "is_error": True,
+                             "content": "denied: force-push blocked by hook"}]}},
+                ensure_ascii=False),
+            json.dumps({"type": "assistant", "timestamp": T_AFTER, "message": {
+                "model": "glm-5.3-flash", "content": [
+                    {"type": "tool_use", "id": "tu_2", "name": "Bash",
+                     "input": {"command": "grep -rn pattern src/"}}]}},
+                ensure_ascii=False),
+            json.dumps({"type": "user", "timestamp": T_AFTER, "message": {
+                "content": [{"type": "tool_result", "tool_use_id": "tu_2",
+                             "is_error": True,
+                             "content": "grep: warning: unknown flag"}]}},
+                ensure_ascii=False),
+        ])
+        sess = parse_session_file(deny_path, SINCE, skills_dir)
+        assert sess["permission_denials"] == 1
+        assert len(sess["denial_samples"]) == 1
+        ds = sess["denial_samples"][0]
+        assert ds["tool"] == "Bash"
+        assert "--force" in ds["input"]
+        assert "denied" in ds["message"]
+        assert sess["error_samples"] == ["grep: warning: unknown flag"]
 
         # --- M3：name→name 同词相邻 = 两次独立调用，不得去重漏计
         dup_path = _write("dup.jsonl", [
