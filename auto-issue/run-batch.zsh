@@ -177,6 +177,30 @@ RUN_CLAUDE=(claude)
 {
   echo "== issue batch start $STAMP slug=$SLUG (batch=$BATCH_SIZE parallel=$PARALLEL model=$MODEL launcher=${CLAUDE_LAUNCHER:-none}) =="
   cd "$REPO_PATH" || exit 1
+
+  # 空轮前置短路（issue #32）：无可处理 issue 不起 LLM。actionable = 带 auto-fix 的
+  # open issue + 未分诊（无 auto-fix 也无 needs-human）的 open issue；needs-human 池
+  # 不算可处理（转人工等待中）。fail-open：remote 归一化或 gh 探测失败不短路，照常
+  # 起轮次——探测只是省成本的快路径，正确性由批内自有 fail-closed 前置兜底；锁竞争
+  # 与环境故障在探测之前已报真实原因（探测只在「本轮真的要起 LLM」时执行）。
+  # 空轮 exit 0：不写报告、不动 latest-issue-batch.md（交接文件空轮无权覆盖）。
+  # 有意取舍（写进 SKILL.md）：空轮跳过该轮恢复检查/孤儿 worktree 清理——有 auto-fix
+  # open issue 的轮次必然非空（清理对象都在 auto-fix 集合内），残留最多等到下一个非空轮。
+  repo_url=$(git remote get-url origin 2>/dev/null)
+  gh_slug=$(print -r -- "$repo_url" | sed -E 's#.*[:/]([^/]+/[^/.]+)(\.git)?$#\1#')
+  actionable=""
+  if [[ -n "$gh_slug" && "$gh_slug" == */* ]]; then
+    actionable=$(gh issue list -R "$gh_slug" --state open --limit 300 \
+      --json number,labels \
+      --jq '[.[] | select((([.labels[].name] | index("auto-fix"))) or (([.labels[].name] | index("needs-human")) | not))] | length' 2>/dev/null)
+  fi
+  if [[ "$actionable" == 0 ]]; then
+    open_n=$(gh issue list -R "$gh_slug" --state open --limit 300 --json number --jq 'length' 2>/dev/null || echo "?")
+    echo "== issue batch empty-round $STAMP slug=$SLUG: ${open_n:-?} open / 0 actionable (skip LLM) =="
+    exit 0
+  fi
+  [[ -n "$actionable" ]] && echo "== actionable=$actionable =="
+
   if [[ "$DRY_RUN" == 1 ]]; then
     echo "== dry-run: prechecks passed, would invoke: ${RUN_CLAUDE[*]} -p <prompt> --model $MODEL --permission-mode acceptEdits ${ADD_DIR_ARGS[*]} =="
   else
