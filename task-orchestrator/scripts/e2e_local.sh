@@ -50,6 +50,13 @@ done
 # 先解析到临时变量再赋回，失败分支里 REPO_DIR 仍持原始输入（报错不丢原值）
 REPO_DIR_ABS=$(cd "$REPO_DIR" && pwd) || { echo "--repo-dir not reachable: $REPO_DIR" >&2; exit 5; }
 REPO_DIR="$REPO_DIR_ABS"
+# 相对 --backend-dir/--frontend-dir/--test-dir 锚定 REPO_DIR（caller cwd≠worktree，issue #45）
+for d in BACKEND_DIR FRONTEND_DIR TEST_DIR; do
+  case "${!d}" in
+    /*|"") ;;
+    *) eval "$d=\$REPO_DIR/\${!d}" ;;
+  esac
+done
 BACKEND_DIR=$(cd "${BACKEND_DIR:-$REPO_DIR}" && pwd) || { echo "--backend-dir not reachable" >&2; exit 5; }
 FRONTEND_DIR=$(cd "${FRONTEND_DIR:-$REPO_DIR}" && pwd) || { echo "--frontend-dir not reachable" >&2; exit 5; }
 TEST_DIR=$(cd "${TEST_DIR:-$REPO_DIR}" && pwd) || { echo "--test-dir not reachable" >&2; exit 5; }
@@ -127,9 +134,8 @@ cleanup() {
 trap cleanup EXIT
 
 # start servers that are not already up
-for pair in "backend:$BACKEND_CMD:$BACKEND_DIR" "frontend:$FRONTEND_CMD:$FRONTEND_DIR"; do
-  name="${pair%%:*}"; rest="${pair#*:}"; cmd="${rest%%:*}"; dir="${rest#*:}"
-  probe="${PROBES[$([ "$name" = backend ] && echo 0 || echo ${#PROBES[@]}-1)]}"
+start_server() { # name cmd dir probe — cmd/dir 原样传参，可含冒号与空格（冒号 pair 编码会把 spring-boot:run 类命令截断，issue #45）
+  local name="$1" cmd="$2" dir="$3" probe="$4"
   if probe_up "$probe" 2>/dev/null; then
     echo "$name already up at $probe — reusing (not started by us)"
   else
@@ -138,7 +144,11 @@ for pair in "backend:$BACKEND_CMD:$BACKEND_DIR" "frontend:$FRONTEND_CMD:$FRONTEN
     STARTED_PIDS+=("$(cat "$LOG_DIR/$name.pid")")
     STARTED_PROBES+=("$probe")
   fi
-done
+}
+BACKEND_PROBE="${PROBES[0]}"
+FRONTEND_PROBE="${PROBES[${#PROBES[@]}-1]}"
+start_server backend "$BACKEND_CMD" "$BACKEND_DIR" "$BACKEND_PROBE"
+start_server frontend "$FRONTEND_CMD" "$FRONTEND_DIR" "$FRONTEND_PROBE"
 
 for probe in "${PROBES[@]}"; do
   wait_probe "$probe" || exit 4
