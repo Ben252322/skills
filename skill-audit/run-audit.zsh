@@ -24,6 +24,7 @@ DRY_RUN=0
 export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.npm-global/bin:$HOME/.local/bin:$PATH"
 
 SKILL_DIR="$HOME/.claude/skills/skill-audit"
+SKILLS_BASE="$SKILL_DIR:h"
 CONFIG="$HOME/.claude/skill-audit/config.zsh"
 
 # 默认值先置底，config source 覆盖
@@ -122,44 +123,95 @@ CHECKS="$WORKSPACES/skills-check.json"
 
   # 先检查后收集：部署自愈必须在 collect 消费（可能是旧的）抽取器之前完成
   python3 -I "$SKILL_DIR/scripts/check_skills.py" \
-    --repo "$REPO_PATH" --out "$CHECKS" \
+    --repo "$REPO_PATH" --install-dir "$SKILLS_BASE" --out "$CHECKS" \
     || { echo "check_skills failed"; exit 1 }
 
   # 部署自愈：安装副本落后 repo（repo-first，install 仅为部署产物）会让当轮审计拿旧代码跑
-  # （2026-12-30 实证：旧抽取器把窗口外陈旧会话计进统计）。仅同步 skill-audit/ 目录；
-  # only_in_install 任一非空（含与 changed 并存）= 安装位有 repo 没有的文件，机器不得
-  # 反向覆盖——整体跳过同步照常审计，drift 留给审计会话按需转人工。
+  # （2026-12-30 实证：旧抽取器把窗口外陈旧会话计进统计；2027-01-02 #53 实证自愈原只覆盖
+  # skill-audit，其余 skill 已修规则经旧安装位复发，扩为遍历机械检查输出的全部 repo skills）。
+  # 每 skill 独立判定：drift 非空且 only_in_install 为空 → rsync 自 repo 同步；
+  # only_in_install 非空（含与 changed 并存）= 安装位有 repo 没有的文件，机器不得
+  # 反向覆盖——该 skill 跳过留人工，其余 skill 照常同步，drift 留给审计会话按需转人工。
+  # note（未安装）形态视作 drift → 自动安装进 user scope（repo-first，安装位是部署产物）。
+  # 同步后重跑 check_skills 并复核已同步 skill 的 drift 清零再进 collect（「先检查后收集」
+  # 次序不变）；复核仍有 drift = 同步未生效，fail-closed 停机。
   # 自愈正确性依赖安装位 check_skills.py 的 drift schema 稳定：schema 变更未同步时
-  # 探针 .get() 链安全落 rc0，自愈静默失效（改 drift schema 前先想这层）。
+  # 探针 .get() 链安全落 rc0，自愈静默失效（改 drift schema 前先想这层）；real_drift
+  # 在探针与复核两段 inline python 各一份，改 schema 两处同改。
   HEAL_RC=0
-  python3 -I -c '
+  HEAL_LIST=$(python3 -I -c '
 import json, sys
+def real_drift(drift):
+    if not isinstance(drift, dict):
+        return False
+    if drift.get("note"):
+        return True
+    return any(drift.get(k) for k in ("only_in_repo", "only_in_install", "changed"))
 d = json.load(open(sys.argv[1]))
-drift = ((d.get("skills") or {}).get("skill-audit") or {}).get("drift")
-if not drift:
-    sys.exit(0)
-install_only = drift.get("only_in_install") or []
-if install_only:
-    print("only_in_install:", ",".join(install_only), file=sys.stderr)
-    sys.exit(4)
-sys.exit(3)
-' "$CHECKS" || HEAL_RC=$?
+sync = []
+skips = 0
+for name, info in sorted((d.get("skills") or {}).items()):
+    drift = (info or {}).get("drift")
+    if not real_drift(drift):
+        continue
+    inst_only = drift.get("only_in_install") or []
+    if inst_only:
+        print("only_in_install:", "%s:%s" % (name, ",".join(inst_only)), file=sys.stderr)
+        skips += 1
+    else:
+        sync.append(name)
+if sync:
+    print(",".join(sync))
+elif skips:
+    print("SKIP_ONLY")
+sys.exit(3 if sync else 0)
+' "$CHECKS") || HEAL_RC=$?
   if [[ "$HEAL_RC" -eq 3 ]]; then
-    echo "skill-audit install drift behind repo; self-heal sync $REPO_PATH/skill-audit/ -> $SKILL_DIR/"
+    echo "install drift behind repo; self-heal sync per skill: $HEAL_LIST"
     if [[ "$DRY_RUN" == 1 ]]; then
-      echo "dry-run: would rsync -a --delete + re-run check_skills; skipped (dry-run only verifies prechecks)"
+      echo "dry-run: would rsync -a --delete + re-run check_skills + drift recheck; skipped (dry-run only verifies prechecks)"
     else
-      rsync -a --delete "$REPO_PATH/skill-audit/" "$SKILL_DIR/" \
-        || { echo "self-heal rsync failed"; exit 1 }
+      for s in "${(s:,:)HEAL_LIST}"; do
+        if [[ ! -d "$REPO_PATH/$s" ]]; then
+          echo "self-heal repo dir missing (fail-closed): $s"
+          exit 1
+        fi
+        rsync -a --delete --exclude=.git --exclude=__pycache__ "$REPO_PATH/$s/" "$SKILLS_BASE/$s/" \
+          || { echo "self-heal rsync failed: $s"; exit 1 }
+        echo "self-heal synced: $REPO_PATH/$s/ -> $SKILLS_BASE/$s/"
+      done
       python3 -I "$SKILL_DIR/scripts/check_skills.py" \
-        --repo "$REPO_PATH" --out "$CHECKS" \
+        --repo "$REPO_PATH" --install-dir "$SKILLS_BASE" --out "$CHECKS" \
         || { echo "check_skills (post-heal) failed"; exit 1 }
+      python3 -I -c '
+import json, sys
+def real_drift(drift):
+    if not isinstance(drift, dict):
+        return False
+    if drift.get("note"):
+        return True
+    return any(drift.get(k) for k in ("only_in_repo", "only_in_install", "changed"))
+d = json.load(open(sys.argv[1]))
+skills = d.get("skills") or {}
+left = []
+for name in [s for s in sys.argv[2].split(",") if s]:
+    if name not in skills:
+        left.append("%s:<absent from post-heal skills>" % name)
+        continue
+    drift = (skills.get(name) or {}).get("drift")
+    if real_drift(drift):
+        left.append("%s:%s" % (name, json.dumps(drift, ensure_ascii=False, sort_keys=True)))
+if left:
+    print("drift-after-heal:", "; ".join(left), file=sys.stderr)
+sys.exit(1 if left else 0)
+' "$CHECKS" "$HEAL_LIST" \
+        || { echo "self-heal drift not cleared (see drift-after-heal above); refusing to collect on stale deploy"; exit 1 }
     fi
-  elif [[ "$HEAL_RC" -eq 4 ]]; then
-    echo "skill-audit install has repo-absent files (list above); NOT syncing (avoid reverse-cover), continuing on installed copy"
+  elif [[ "$HEAL_RC" -eq 0 && "$HEAL_LIST" == "SKIP_ONLY" ]]; then
+    echo "install has repo-absent files (only_in_install, see probe stderr); NOT syncing (avoid reverse-cover), continuing on installed copy"
   elif [[ "$HEAL_RC" != 0 ]]; then
     # 探针失败（CHECKS 缺失/损坏）≠ 已知需部署而失败：状态未知回退到 PR 前行为
-    # （不部署继续）；rsync/post-heal 是已知需部署而失败，才 fail-closed 停机。
+    # （不部署继续）；rsync/post-heal/drift-recheck 是已知需部署而失败，才 fail-closed 停机。
     echo "self-heal probe failed rc=$HEAL_RC (stderr above); continuing without heal"
   fi
 
