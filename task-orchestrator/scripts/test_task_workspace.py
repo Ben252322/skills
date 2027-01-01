@@ -207,6 +207,52 @@ class TaskWorkspaceTest(unittest.TestCase):
         self.assertIn("WARN", out)
         self.assertIn(".agents/hooks/review-gate.js", out)
 
+    def test_is_clean_exempt_only_manifest_files(self):
+        (self.repo / ".agents" / "hooks").mkdir(parents=True)
+        (self.repo / ".agents" / "hooks" / "review-gate.js").write_text("gate\n")
+        settings = {
+            "hooks": {
+                "Stop": [
+                    {
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "node $CLAUDE_PROJECT_DIR/.agents/hooks/review-gate.js",
+                            }
+                        ]
+                    }
+                ]
+            }
+        }
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "settings.json").write_text(json.dumps(settings))
+        run_git(["add", ".claude/settings.json"], self.repo)
+        run_git(["commit", "-m", "register hook"], self.repo)
+        code, out = self.main(["new", "guarded", "--repo", str(self.repo)])
+        self.assertEqual(code, 0)
+        wt = self.workspaces / "guarded"
+        self.assertEqual(tw.is_clean(wt), True)
+        (wt / ".agents" / "hooks" / "scratch.sh").write_text("wip\n")
+        self.assertEqual(tw.is_clean(wt), False)
+        (wt / ".agents" / "new-work").mkdir()
+        (wt / ".agents" / "new-work" / "notes.md").write_text("notes\n")
+        self.assertEqual(tw.is_clean(wt), False)
+        code, out = self.main(
+            ["done", "guarded", "--repo", str(self.repo), "--delete-branch"]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("拒绝清理", out)
+        self.assertTrue(wt.exists())
+        (wt / ".agents" / "hooks" / "scratch.sh").unlink()
+        (wt / ".agents" / "new-work" / "notes.md").unlink()
+        (wt / ".agents" / "new-work").rmdir()
+        self.assertEqual(tw.is_clean(wt), True)
+        code, out = self.main(
+            ["done", "guarded", "--repo", str(self.repo), "--delete-branch"]
+        )
+        self.assertEqual(code, 0)
+        self.assertFalse(wt.exists())
+
     # --- 基线分支探测 ---
 
     def test_base_detection_prefers_origin_head(self):

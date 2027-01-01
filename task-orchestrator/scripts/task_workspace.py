@@ -248,11 +248,10 @@ def missing_hook_targets(path):
         try:
             data = json.loads(cfg.read_text())
         except (OSError, ValueError):
+            print("WARN: hook 配置无法解析: %s" % rel)
             continue
         for text in _iter_strings(data):
-            text = text.replace('"$CLAUDE_PROJECT_DIR"', "$CLAUDE_PROJECT_DIR").replace(
-                "'${CLAUDE_PROJECT_DIR}'", "${CLAUDE_PROJECT_DIR}"
-            )
+            text = text.replace('"', "").replace("'", "")
             for token in HOOK_TARGET_RE.findall(text):
                 candidate = token.replace("${CLAUDE_PROJECT_DIR}/", "").replace(
                     "$CLAUDE_PROJECT_DIR/", ""
@@ -262,6 +261,9 @@ def missing_hook_targets(path):
                 if (
                     candidate.startswith("~")
                     or candidate.startswith("/")
+                    or candidate.startswith("$")
+                    or candidate.startswith("-")
+                    or "://" in candidate
                     or "node_modules" in candidate
                     or candidate in seen
                 ):
@@ -297,7 +299,9 @@ def task_worktrees(repo, base_dir):
 
 
 def is_clean(path):
-    proc = git(["status", "--porcelain"], cwd=path, check=False)
+    proc = git(
+        ["status", "--porcelain", "--untracked-files=all"], cwd=path, check=False
+    )
     if proc.returncode != 0:
         return False
     out = proc.stdout.strip()
@@ -309,8 +313,7 @@ def is_clean(path):
     for line in out.splitlines():
         if not line.startswith("?? "):
             return False
-        entry = line[3:].rstrip("/")
-        if not any(m == entry or m.startswith(entry + "/") for m in manifest):
+        if line[3:] not in manifest:
             return False
     return True
 
