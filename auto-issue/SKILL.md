@@ -39,6 +39,14 @@ description: GitHub issue 自动分诊与批量修复批处理（user scope，�
 每轮必跑（轮次开始一次 + 轮末复跑一次，见「轮末复分诊」）。只处理无任何 `auto-fix*` / `needs-human` / `lvl:*` 标签的 open issue
 （`gh issue list --state open --limit 200 --json number,title,labels` 过滤）。
 
+**标签过滤惯用法（2027-01-02 沉淀，#55：gh 内嵌 jq 方言与系统 jq 不完全同构，未沉淀的过滤表达式同仓 3 场会话踩坑 5+ 次——本条自身全部经真机验证）**：
+
+- `--jq` 内只用方言安全子集——真机验证可用：`map` / `select` / `==` / `startswith` / `length` / `"\(...)"` 插值；**禁用 `contains()`**（真机报错原文：`contains("auto-fix") cannot be applied to: array (["skill-audit","auto-fix" ...])`）、`test()` 与捕获类正则内建；
+- 需要正则或复杂过滤时改走 `gh api` + 系统 jq（真机 1.7.1 全功能），或直接用 gh 原生参数（如取批 `gh issue list --label auto-fix`，不经 jq）；
+- 分诊负过滤（无任何 `auto-fix*` / `needs-human` / `lvl:*` 的 open issue）canonical 片段，禁止每轮现造（全部 issue 已带标签时输出空 = 预期，不是命令失败）：
+
+  `gh issue list --state open --limit 200 --json number,title,labels --jq '.[] | select([.labels[].name] | map(select(. == "auto-fix" or . == "needs-human" or startswith("lvl:"))) | length == 0) | "\(.number)\t\(.title)"'`
+
 1. 逐条读正文与评论（`gh issue view <n> --json number,title,body,comments`；评论里有审查记录上下文，必须读）。
 2. 分类。verdict 类目通用，**分级标准取自仓库文档**：
 
@@ -182,6 +190,8 @@ description: GitHub issue 自动分诊与批量修复批处理（user scope，�
 ### 轮末复分诊（2026-12-28 起）
 
 阶段 2 全部单元收尾（含止损）后、阶段 3 报告前，重跑一遍阶段 1（同判据、同动作；结果并入阶段 3 报告的分诊统计）。本轮只补标签与评论，**不把新入队 issue 纳入本轮修复——即使阶段 2 为空或批次未满 `ISSUE_BATCH_SIZE` 也不补入**，轮次边界不外扩，新打标 issue 由下一轮取批消费。复跑前核对时间：距下一个定时槽位不足 10 分钟则跳过复跑（复跑在 slug 锁内执行，跨槽会 skip 掉下一轮整点火、把全体排队 issue 推后一个调度周期；跳过无损——下一轮阶段 1 本就覆盖）。**槽位时刻的核对走非 plist 路径**：附录 `<slug>.md` / 配置 `<slug>.zsh` 若声明了本仓调度槽位则以其为准；无声明时由 wrapper 日志文件名推导（`logs/YYYYMMDD-HHMMSS.log` 即历史槽位点火时刻，含手动触发）；`~/Library/LaunchAgents` 对 headless 未授权，grep plist 类探测不作首查、被拒 1 次即止；槽位信息源全部被拒或缺失时保守按「临近槽位」跳过复跑（跳过无损，上文自证），跳过决策不记作异常，信息源被拒情况仍可入报告环境问题小节（2026-12-31 沉淀）。dup 判定注意：主 issue 在本轮刚被修复关闭的，按「已被同一改动覆盖」评估，不重走修复。
+
+复跑的标签过滤按阶段 1「标签过滤惯用法」的 canonical 片段执行，不现造表达式（#55）。
 
 目标口径：本机制缩短的是「issue 创建 → 打标 / needs-human 评论」的可见延迟（人工兜底两触点之一）；**auto-fix 的修复消费时刻不变**——下一槽位取批时无论有无复跑都先跑阶段 1 再取批，消费时刻相同。背景：分诊此前只在轮次开始跑一次，而评审会话（issue 主要产地）常在批次运行中途产 issue（实测：晚于本轮分诊 20 分钟创建的 issue 打标滞留至次日轮次）。**有意不做独立 triage-only 快轮**：无批次运行时下一整点轮次自带分诊已覆盖（延迟上界 = 调度周期，避开时段的空窗内更长；按 launchd 配置而定）；批次运行时被 slug PID 锁挡住无效——剩余收益仅亚小时可见延迟，不值得为此引入第二把锁域与并发分诊竞态。再议触发（可判定）：连续 3 份批次报告出现「创建→打标 > 6h」的 issue，再议「高峰期允许分钟级 triage-only」。
 
