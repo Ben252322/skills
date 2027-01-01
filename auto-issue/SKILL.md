@@ -39,11 +39,11 @@ description: GitHub issue 自动分诊与批量修复批处理（user scope，�
 每轮必跑（轮次开始一次 + 轮末复跑一次，见「轮末复分诊」）。只处理无任何 `auto-fix*` / `needs-human` / `lvl:*` 标签的 open issue
 （`gh issue list --state open --limit 200 --json number,title,labels` 过滤）。
 
-**标签过滤惯用法（2027-01-02 沉淀，#55：gh 内嵌 jq 方言与系统 jq 不完全同构，未沉淀的过滤表达式同仓 3 场会话踩坑 5+ 次——本条自身全部经真机验证）**：
+**标签过滤惯用法（2027-01-02 沉淀，#55：未沉淀的过滤表达式同仓 3 场会话踩坑 5+ 次，失败形态含 jq 参数类型/元数误用与输出形状错配——canonical 片段与禁用依据经真机验证）**：
 
-- `--jq` 内只用方言安全子集——真机验证可用：`map` / `select` / `==` / `startswith` / `length` / `"\(...)"` 插值；**禁用 `contains()`**（真机报错原文：`contains("auto-fix") cannot be applied to: array (["skill-audit","auto-fix" ...])`）、`test()` 与捕获类正则内建；
-- 需要正则或复杂过滤时改走 `gh api` + 系统 jq（真机 1.7.1 全功能），或直接用 gh 原生参数（如取批 `gh issue list --label auto-fix`，不经 jq）；
-- 分诊负过滤（无任何 `auto-fix*` / `needs-human` / `lvl:*` 的 open issue）canonical 片段，禁止每轮现造（全部 issue 已带标签时输出空 = 预期，不是命令失败）：
+- `--jq` 内只用方言安全子集——真机验证可用：`map` / `select` / `==` / `startswith` / `length` / `"\(...)"` 插值；**保守禁用 `contains()` 与 `test()`**（`contains` 对 array 配字符串参数即报错，真机原文：`contains("auto-fix") cannot be applied to: array (["skill-audit","auto-fix" ...])`；参数形态与正则方言易踩且非分诊过滤所需，确需复杂正则见下条）；
+- 需要正则或复杂过滤时**优先用 gh 原生参数**（如取批 `gh issue list --label auto-fix`，不经 jq）；确需 `gh api` + 系统 jq（真机 1.7.1 全功能）时注意其不在默认 allowlist、被拒 1 次即止（见「前置检查·权限友好写法」），不作首查路径；
+- 分诊负过滤（无任何 `auto-fix` / `needs-human` / `lvl:*` 标签的 open issue）canonical 片段，禁止每轮现造（全部 issue 已带标签时输出空且退出码 0 = 预期；解析错误是退出码非 0 + stderr）：
 
   `gh issue list --state open --limit 200 --json number,title,labels --jq '.[] | select([.labels[].name] | map(select(. == "auto-fix" or . == "needs-human" or startswith("lvl:"))) | length == 0) | "\(.number)\t\(.title)"'`
 
