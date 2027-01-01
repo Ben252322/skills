@@ -81,7 +81,7 @@ python3 <SKILL_DIR>/scripts/task_workspace.py new <name> --repo <仓库根> [--b
 ```
 
 - 工作区位置：默认仓库同级 `<仓库名>-workspaces/<name>`，分支 `<前缀>/<name>`（`--branch-prefix`，默认 `task`），基线自动探测 `origin/HEAD` → `develop` → `main`（可用 `--base` 覆盖；多 worktree 并行时建议先 `git fetch` 并显式 `--base origin/main`，避免基于陈旧的本地分支建树）。
-- `--after-new <命令>`：建树（含子模块初始化）后**经 `/bin/sh -c` 在树内执行**的仓库级准备（如把 hooks 指向本树、装依赖）；命令里 `$(pwd)` 等可正常展开，非 0 退出则**保留现场**并 exit 3。分支已存在时脚本会复用并打印「复用已保留分支」——squash 合并后旧分支含陈旧提交，见此输出先删旧分支再重建。反例锚点：准备命令**只能**经 `--after-new` 传入——把脚本路径当 `new` 的位置参数会被 argparse 以 unrecognized arguments 拒绝（auto-issue 附录初始化脚本误传形态，2026-12-30 审计实证多会话复发）。
+- `--after-new <命令>`：建树（含子模块初始化）后**经 `/bin/sh -c` 在树内执行**的仓库级准备（如把 hooks 指向本树、装依赖）；命令里 `$(pwd)` 等可正常展开，非 0 退出则**保留现场**并 exit 3。分支已存在时脚本会复用并打印「复用已保留分支」——squash 合并后旧分支含陈旧提交，见此输出先删旧分支再重建。反例锚点：准备命令**只能**经 `--after-new` 传入——把脚本路径当 `new` 的位置参数会被 argparse 以 unrecognized arguments 拒绝（auto-issue 附录初始化脚本误传形态，2026-12-30 审计实证多会话复发）。含未跟踪 hook 目录的仓库（hook 注册随跟踪文件进树、目标脚本只在主检出）建树后，先核对建树输出的 Hook 目录传播/WARN 清单再派发子代理——`new` 已自动把主检出 `.claude/`、`.agents/` 的未跟踪文件复制进新树（传播清单记入 worktree 管理目录随树生灭，`is_clean` 只豁免清单内文件，不写共享 exclude；per-worktree info/exclude 不被 git 读取，2027-01-02 实测 `git rev-parse --git-path info/exclude` 解析到 common dir），目标仍缺失时打 WARN（#54 实证：不传播则 review 闸门在 worktree 会话静默失效）。
 - `new` 幂等：同名任务重复执行复用现有 worktree；`done` 删树保留未合并分支，之后 `new` 同名会复用该分支继续做（重建路径）。
 - 子模块从主仓库本地对象库（`.git/modules/`）初始化，不走远端——自动化场景下 SSH 克隆可能挂起数分钟；含子模块的 worktree 删除（deinit → 删目录 → prune）与脏树保护（有未提交改动拒绝清理）都已在脚本内处理。
 - 脏树永远保留：派发前 `$L` 账本记 worktree 路径；任务 done 前确认改动已提交推送。
