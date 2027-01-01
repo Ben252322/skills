@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -143,6 +144,68 @@ class TaskWorkspaceTest(unittest.TestCase):
         self.assertTrue((self.workspaces / "broken").is_dir())
         self.assertIn("--after-new 失败（exit 7）", out)
         self.assertIn("boom", out)
+
+    # --- hook 目录传播（#54）---
+
+    def test_new_propagates_untracked_hook_dirs(self):
+        (self.repo / ".claude" / "hooks").mkdir(parents=True)
+        (self.repo / ".claude" / "hooks" / "gate.py").write_text("print(1)\n")
+        (self.repo / ".agents" / "hooks").mkdir(parents=True)
+        (self.repo / ".agents" / "hooks" / "review-gate.js").write_text("module.exports = () => 1\n")
+        settings = {
+            "hooks": {
+                "Stop": [
+                    {
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "node $CLAUDE_PROJECT_DIR/.agents/hooks/review-gate.js",
+                            }
+                        ]
+                    }
+                ]
+            }
+        }
+        (self.repo / ".claude" / "settings.json").write_text(json.dumps(settings))
+        run_git(["add", ".claude/settings.json"], self.repo)
+        run_git(["commit", "-m", "register hook"], self.repo)
+        code, out = self.main(["new", "hooked", "--repo", str(self.repo)])
+        self.assertEqual(code, 0)
+        wt = self.workspaces / "hooked"
+        self.assertTrue((wt / ".claude" / "settings.json").is_file())
+        self.assertTrue((wt / ".agents" / "hooks" / "review-gate.js").is_file())
+        self.assertIn("+ .agents/hooks/review-gate.js", out)
+        self.assertIn("Hook 目标核对: 无缺失", out)
+        self.assertEqual(tw.is_clean(wt), True)
+        code, out = self.main(
+            ["done", "hooked", "--repo", str(self.repo), "--delete-branch"]
+        )
+        self.assertEqual(code, 0)
+        self.assertFalse(wt.exists())
+
+    def test_new_warns_missing_hook_targets(self):
+        settings = {
+            "hooks": {
+                "Stop": [
+                    {
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "node $CLAUDE_PROJECT_DIR/.agents/hooks/review-gate.js",
+                            }
+                        ]
+                    }
+                ]
+            }
+        }
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "settings.json").write_text(json.dumps(settings))
+        run_git(["add", ".claude/settings.json"], self.repo)
+        run_git(["commit", "-m", "register hook"], self.repo)
+        code, out = self.main(["new", "missing-target", "--repo", str(self.repo)])
+        self.assertEqual(code, 0)
+        self.assertIn("WARN", out)
+        self.assertIn(".agents/hooks/review-gate.js", out)
 
     # --- 基线分支探测 ---
 

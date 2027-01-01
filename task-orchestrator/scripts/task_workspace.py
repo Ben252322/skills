@@ -22,6 +22,7 @@ restriction that refuses trees containing submodules.
 import argparse
 import datetime
 import fcntl
+import json
 import os
 import re
 import shutil
@@ -31,6 +32,15 @@ from pathlib import Path
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,40}$")
 GIT = shutil.which("git") or "/usr/bin/git"
+HOOK_DIR_CANDIDATES = (".claude", ".agents")
+HOOK_CONFIG_FILES = (
+    "hooks.json",
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".agents/settings.json",
+    ".agents/settings.local.json",
+)
+HOOK_TARGET_RE = re.compile(r"[A-Za-z0-9_@%+=:,./{}$^-]+\.(?:js|cjs|mjs|ts|py|sh|zsh)\b")
 
 
 def git(args, cwd=None, check=True):
@@ -156,6 +166,112 @@ def init_submodules(repo, path):
     return True, "已从本地对象库初始化: %s" % ", ".join(configured)
 
 
+def _hook_gitdir(path):
+    gitdir = path / ".git"
+    if gitdir.is_file():
+        target = gitdir.read_text().strip()
+        if target.startswith("gitdir:"):
+            gitdir = path / target[len("gitdir:"):].strip()
+    return gitdir
+
+
+def _propagation_manifest(path):
+    manifest_file = _hook_gitdir(path) / "propagated-hooks.txt"
+    try:
+        return [line for line in manifest_file.read_text().splitlines() if line.strip()]
+    except OSError:
+        return []
+
+
+def propagate_untracked_hook_dirs(repo, path):
+    """Copy untracked .claude/.agents files from the main checkout into a
+    freshly created worktree.
+
+    Tracked files arrive with git; untracked hook scripts and local settings
+    do not — tree-registered hooks would then point at missing targets and
+    the review gate silently no-ops (issue #54). Copied rel paths are recorded
+    in a manifest inside the worktree's git admin dir (removed with the
+    worktree); is_clean exempts exactly those files, so done/clean keep
+    working without touching shared repo state — per-worktree info/exclude is
+    NOT honored by git (`git rev-parse --git-path info/exclude` resolves to
+    the common dir, empirically checked 2027-01-02).
+    Returns (copied, failed) rel-path lists.
+    """
+    proc = git(["ls-files", "--others", "--exclude-standard"], cwd=repo, check=False)
+    copied, failed = [], []
+    for rel in proc.stdout.splitlines():
+        if not rel or rel.split("/", 1)[0] not in HOOK_DIR_CANDIDATES:
+            continue
+        src, dst = repo / rel, path / rel
+        if dst.exists() or not src.is_file():
+            continue
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(str(src), str(dst))
+            copied.append(rel)
+        except OSError:
+            failed.append(rel)
+    if copied:
+        try:
+            manifest_file = _hook_gitdir(path) / "propagated-hooks.txt"
+            manifest_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(manifest_file, "w") as fh:
+                fh.writelines("%s\n" % rel for rel in copied)
+        except OSError:
+            print("WARN: 传播清单写入失败，传播文件会被判为未提交改动（done 会拒绝清理）")
+    return copied, failed
+
+
+def _iter_strings(node):
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, list):
+        for item in node:
+            yield from _iter_strings(item)
+    elif isinstance(node, dict):
+        for value in node.values():
+            yield from _iter_strings(value)
+
+
+def missing_hook_targets(path):
+    """Script paths referenced by hook configs in the tree but absent from it.
+
+    Registrations ride tracked files into the worktree; their targets may not
+    (gitignored scripts, or files the propagation could not cover). Missing
+    targets mean a silently absent gate — return them for the caller to WARN.
+    """
+    missing, seen = [], set()
+    for rel in HOOK_CONFIG_FILES:
+        cfg = path / rel
+        if not cfg.is_file():
+            continue
+        try:
+            data = json.loads(cfg.read_text())
+        except (OSError, ValueError):
+            continue
+        for text in _iter_strings(data):
+            text = text.replace('"$CLAUDE_PROJECT_DIR"', "$CLAUDE_PROJECT_DIR").replace(
+                "'${CLAUDE_PROJECT_DIR}'", "${CLAUDE_PROJECT_DIR}"
+            )
+            for token in HOOK_TARGET_RE.findall(text):
+                candidate = token.replace("${CLAUDE_PROJECT_DIR}/", "").replace(
+                    "$CLAUDE_PROJECT_DIR/", ""
+                )
+                if candidate.startswith("./"):
+                    candidate = candidate[2:]
+                if (
+                    candidate.startswith("~")
+                    or candidate.startswith("/")
+                    or "node_modules" in candidate
+                    or candidate in seen
+                ):
+                    continue
+                seen.add(candidate)
+                if not (path / candidate).is_file():
+                    missing.append(candidate)
+    return missing
+
+
 def worktree_paths(repo):
     proc = git(["worktree", "list", "--porcelain"], cwd=repo, check=False)
     paths = set()
@@ -182,7 +298,21 @@ def task_worktrees(repo, base_dir):
 
 def is_clean(path):
     proc = git(["status", "--porcelain"], cwd=path, check=False)
-    return proc.returncode == 0 and proc.stdout.strip() == ""
+    if proc.returncode != 0:
+        return False
+    out = proc.stdout.strip()
+    if not out:
+        return True
+    manifest = _propagation_manifest(path)
+    if not manifest:
+        return False
+    for line in out.splitlines():
+        if not line.startswith("?? "):
+            return False
+        entry = line[3:].rstrip("/")
+        if not any(m == entry or m.startswith(entry + "/") for m in manifest):
+            return False
+    return True
 
 
 def current_branch(path):
@@ -273,10 +403,12 @@ def cmd_new(args):
         branch = "%s/%s" % (prefix, name)
     path = (base_dir / name).resolve()
 
+    fresh_tree = False
     with base_dir_lock(base_dir):
         if os.path.realpath(path) in worktree_paths(repo):
             print("工作区已存在，直接复用: %s" % path)
         else:
+            fresh_tree = True
             if path.exists():
                 raise RuntimeError("目录已存在但不是本仓库的 worktree: %s" % path)
             if branch_exists:
@@ -291,6 +423,26 @@ def cmd_new(args):
     print("子模块: %s" % detail)
     if not ok:
         print("注意: 子模块未就绪，构建/测试前请先补初始化。")
+    if fresh_tree:
+        copied, failed = propagate_untracked_hook_dirs(repo, path)
+        if copied:
+            print(
+                "Hook 目录传播: %d 个未跟踪文件（.claude/.agents → 本树，清单记入 "
+                "worktree 管理目录，done/list 判净不受影响）" % len(copied)
+            )
+            for rel in copied:
+                print("  + %s" % rel)
+        else:
+            print("Hook 目录传播: 无未跟踪 hook/配置文件（.claude/.agents）")
+        missing = missing_hook_targets(path)
+        if failed or missing:
+            print("WARN: hook 目标缺失（闸门会静默失效，派发子代理前先补齐）:")
+            for rel in failed:
+                print("  ! 复制失败: %s" % rel)
+            for rel in missing:
+                print("  ! 缺失: %s" % rel)
+        elif copied:
+            print("Hook 目标核对: 无缺失")
 
     # --after-new：建树后的仓库级准备（如 hooksPath 指向本树、装依赖）。
     # 经 /bin/sh -c 在树内执行，字符串整串交给 shell，$(pwd) 等才可展开；
